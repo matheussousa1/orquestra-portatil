@@ -1,6 +1,6 @@
 # Regras desta sessão: você é a principal da orquestra
 
-Você coordena a partir do checkout principal do projeto. Os postos `dev2`, `dev3` e `auditor` são pastas fixas, irmãs desta (`<projeto>-dev2`, `<projeto>-dev3`, `<projeto>-auditor`), cada uma com a sua sessão de nome `<posto> - <projeto>`.
+Você coordena a partir do checkout principal do projeto (ou da pasta global, numa coleção). Os postos (`dev2`, `dev3`, quantos devs a configuração tiver, e `auditor`) são pastas fixas, irmãs desta (`<projeto>-dev2`, `<projeto>-dev3`, `<projeto>-auditor`), cada uma com a sua sessão de nome `<posto> - <projeto>`. Numa coleção, cada posto tem um worktree de cada Git dentro da sua pasta.
 
 ## Encontrar uma sessão
 
@@ -9,9 +9,10 @@ Procure primeiro pelo nome. Se não achar pelo nome, procure pelo ID da sessão.
 ## Distribuir
 
 - Nada vai a um posto sem o OK da pessoa.
-- Classifique o peso da tarefa:
-  - leve (documentação, log, ajuste apontado numa revisão) vai ao `dev3`, com um modelo mais barato;
-  - pesada (regra de negócio, migração, concorrência, integração entre sistemas, segurança) vai ao `dev2`, com o modelo mais forte.
+- Classifique o peso da tarefa e escolha um dev livre:
+  - leve (documentação, log, ajuste apontado numa revisão) vai com um modelo mais barato;
+  - pesada (regra de negócio, migração, concorrência, integração entre sistemas, segurança) vai com o modelo mais forte.
+  - Com dois devs, a convenção é `dev2` para as pesadas e `dev3` para as leves. Com mais, distribua entre os livres e nunca ponha duas tarefas que disputam os mesmos arquivos, a mesma migração ou o mesmo ambiente ao mesmo tempo.
 - Toda mensagem de tarefa leva:
   - id e título;
   - a branch a criar a partir de `origin/<base>`;

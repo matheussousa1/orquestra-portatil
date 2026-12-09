@@ -396,11 +396,27 @@ def session_name(post, root, config=None, target=None):
     return name
 
 
+def add_posts(root, config, raw, apply):
+    """Acrescenta postos à configuração: a orquestra não tem número fixo de devs."""
+    novos = [name for name in raw.split(",") if name and name not in config.get("posts", [])]
+    if not novos:
+        return config
+    updated = validate(root, {**config, "posts": [*config.get("posts", []), *novos]})
+    devs = sum(post.startswith("dev") for post in updated["posts"])
+    updated["max_workers"] = max(updated["max_workers"], devs)
+    if apply:
+        write_json(root / CONFIG, updated)
+    display({"postos_acrescentados": novos, "postos": updated["posts"], "executado": apply})
+    return updated
+
+
 def fixed_posts(root, config, args):
+    if args.add:
+        config = add_posts(root, config, args.add, args.apply)
     names = config.get("posts", [])
     if not names:
         raise KitError("Defina a lista de postos com init --posts ou no arquivo de configuração.")
-    selected = [args.post] if args.post else names
+    selected = [args.post] if args.post else ([n for n in args.add.split(",") if n] if args.add else names)
     targets = list(config["targets"]) if config["layout"] == "colecao" else [next(iter(config["targets"]))]
     plan = []
     for post, target in itertools.product(selected, targets):
@@ -492,8 +508,6 @@ def start_at_post(root, config, args, content):
         active = [info for info in history.values() if info["state"] != "finished"]
         if any(info.get("post") == post for info in active):
             raise KitError(f"O posto {post} está ocupado.")
-        if expected == "dev" and sum(info["role"] == "dev" for info in active) >= config["max_workers"]:
-            raise KitError("Limite de devs ativos atingido.")
         dirty = execute(["git", "status", "--porcelain", "--untracked-files=normal"], cwd=path)
         if dirty.returncode or dirty.stdout:
             raise KitError(f"Há alterações locais em {path}. Preserve-as antes de aceitar outra tarefa.")
@@ -697,11 +711,13 @@ def initialize(root, args):
     overrides = assignments(args.target)
     if args.layout == "repo" and overrides:
         raise KitError("Use --target apenas com colecao ou monorepo.")
+    posts = [] if args.posts in ("", "none") else args.posts.split(",")
+    limit = args.max_workers or max(2, sum(post.startswith("dev") for post in posts))
     config = validate(root, {"schema": 1, "layout": args.layout,
                             "targets": {"repo": "."} if args.layout == "repo" else overrides,
-                            "providers": args.providers.split(","), "max_workers": args.max_workers,
+                            "providers": args.providers.split(","), "max_workers": limit,
                             "base_ref": args.base_ref, "setup_hooks": args.setup_hooks, "models": {},
-                            "memory_dir": args.memory_dir, "posts": [] if args.posts in ("", "none") else args.posts.split(",")})
+                            "memory_dir": args.memory_dir, "posts": posts})
     if args.apply:
         if (root / CONFIG).exists():
             raise KitError(f"Configuração existente. Preserve {CONFIG} e use localkit após revisá-la.")
@@ -779,13 +795,15 @@ def parser():
     init.add_argument("--layout", choices=("repo", "colecao", "monorepo"), required=True)
     init.add_argument("--target", action="append", default=[], metavar="NOME=PASTA")
     init.add_argument("--providers", required=True)
-    init.add_argument("--max-workers", type=int, default=2)
+    init.add_argument("--max-workers", type=int,
+                      help="limite de devs no modo worktree por tarefa (padrão 2); com postos, o limite é o número de postos dev")
     init.add_argument("--base-ref")
     init.add_argument("--setup-hooks", action="store_true")
     init.add_argument("--posts", default=DEFAULT_POSTS,
                       help="postos fixos (padrão dev2,dev3,auditor); none = um worktree por tarefa")
     posts = modes.add_parser("postos", help="prepara e cadastra as pastas fixas no Orca")
     posts.add_argument("--post", help="prepara apenas um dos postos configurados")
+    posts.add_argument("--add", help="acrescenta postos e prepara só eles, ex.: dev4,dev5 ou auditor2")
     posts.add_argument("--apply", action="store_true")
     init.add_argument("--memory-dir", choices=MEMORY_DIRS, default="localkit")
     local_memory = modes.add_parser("localkit", help="prepara a memória local ignorada pelo Git")

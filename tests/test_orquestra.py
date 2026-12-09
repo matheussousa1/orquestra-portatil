@@ -296,5 +296,28 @@ class KitTest(unittest.TestCase):
         self.assertEqual(f"dev3 - {self.project.name} · api", colecao)
 
 
+    def test_colecao_com_quantos_devs_quiser_e_postos_acrescentados(self):
+        for repo in ("frontend", "backend"):
+            self.git_init(self.project / repo)
+        self.cli("init", "--layout", "colecao", "--target", "web=frontend", "--target", "api=backend",
+                 "--providers", "claude", "--base-ref", "main", "--posts", "dev2,dev3,dev4,dev5,auditor", "--apply")
+        config = kit.load_config(self.project)
+        self.assertEqual(4, config["max_workers"])
+        self.assertEqual(self.folder / f"{self.project.name}-dev5" / "backend",
+                         kit.post_checkout(self.project, config, "dev5", "api"))
+        self.assertEqual(f"dev5 - {self.project.name} · api", kit.session_name("dev5", self.project, config, "api"))
+        out = io.StringIO()
+        with contextlib.redirect_stdout(out):
+            kit.run(kit.parser().parse_args(["--root", str(self.project), "postos", "--add", "dev6,auditor2"]))
+        self.assertIn("dev6", out.getvalue())
+        self.assertNotIn("dev6", kit.load_config(self.project)["posts"])
+        updated = kit.add_posts(self.project, config, "dev6,auditor2", True)
+        self.assertEqual(["dev2", "dev3", "dev4", "dev5", "auditor", "dev6", "auditor2"],
+                         kit.load_config(self.project)["posts"])
+        self.assertEqual(5, updated["max_workers"])
+        with self.assertRaisesRegex(kit.KitError, "Posto inválido"):
+            kit.add_posts(self.project, updated, "devX", False)
+
+
 if __name__ == "__main__":
     unittest.main()

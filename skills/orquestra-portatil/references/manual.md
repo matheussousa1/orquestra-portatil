@@ -85,7 +85,7 @@ A abertura da sessão referencia a memória por caminho quando ela existe. O age
 
 ## 5. Postos fixos no Orca
 
-Os postos fixos são o padrão: o `init` já grava `"posts": ["dev2", "dev3", "auditor"]`. Para outra lista, use `--posts dev2,dev3,dev4,auditor`. Para voltar ao modelo de um worktree por tarefa, use `--posts none`. Prepare as pastas com `postos --apply`, depois de conferir a prévia do comando `postos`.
+Os postos fixos são o padrão: o `init` já grava `"posts": ["dev2", "dev3", "auditor"]`. O número de devs é livre: use `--posts dev2,dev3,dev4,dev5,auditor` no `init`, ou acrescente depois com `postos --add dev6` (ou `auditor2`), que grava na configuração e prepara só os novos. Com postos, o limite de devs simultâneos é o número de postos dev, porque cada posto guarda uma tarefa por vez. Vale para os três layouts: num repositório e num monorepo o posto é uma pasta irmã; numa coleção, `SaaS-dev4/` recebe um worktree de cada Git (`SaaS-dev4/frontend/`, `SaaS-dev4/backend/`) e as sessões se chamam `dev4 - SaaS · frontend`. Para voltar ao modelo de um worktree por tarefa, use `--posts none`. Prepare as pastas com `postos --apply`, depois de conferir a prévia do comando `postos`.
 
 O posto nasce da **base remota**, nunca do HEAD do checkout da principal. O kit roda `git fetch origin` e usa `origin/<base-ref>` quando essa referência existe. Sem `--base-ref`, usa `origin/HEAD`. Sem remoto e sem `--base-ref`, recusa, porque a principal costuma estar numa branch de trabalho e o posto herdaria commits que não são dele. A branch de cada tarefa segue a mesma regra.
 

@@ -19,7 +19,7 @@ Projetos/
 - A troca de fornecedor reaproveita a pasta e a branch, e abre outra conversa com uma passagem curta.
 - O kit aceita a documentação que já existe. A pasta `localkit/`, fora do Git, guarda notas curtas e passagens.
 
-Para um projeto que prefere um worktree por tarefa, use `init --posts none`.
+Quantos devs quiser: `init --posts dev2,dev3,dev4,auditor` ou, depois, `postos --add dev5`. Funciona nos três layouts: repositório, monorepo e coleção (pasta global com vários Gits, em que cada posto recebe um worktree de cada Git). Para um projeto que prefere um worktree por tarefa, use `init --posts none`.
 
 ## Comece aqui
 
