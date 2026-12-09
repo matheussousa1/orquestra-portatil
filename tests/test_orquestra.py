@@ -1,0 +1,155 @@
+import contextlib
+import importlib.util
+import io
+from pathlib import Path
+import subprocess
+import tempfile
+import unittest
+from unittest.mock import patch
+
+
+MODULE = Path(__file__).resolve().parents[1] / "skills" / "orquestra-portatil" / "scripts" / "orquestra.py"
+SPEC = importlib.util.spec_from_file_location("orquestra", MODULE)
+kit = importlib.util.module_from_spec(SPEC)
+SPEC.loader.exec_module(kit)
+
+
+class KitTest(unittest.TestCase):
+    def setUp(self):
+        self.temp = tempfile.TemporaryDirectory(prefix="orquestra-portatil-teste-")
+        self.addCleanup(self.temp.cleanup)
+        self.folder = Path(self.temp.name).resolve()
+        self.project = self.folder / "SaaS com espaços"
+        self.project.mkdir()
+        self.state = self.folder / "estado"
+        self.agent_calls = []
+        self.patches = patch.object(kit, "state_dir", return_value=self.state)
+        self.patches.start()
+        self.addCleanup(self.patches.stop)
+
+    def git_init(self, path):
+        path.mkdir(exist_ok=True, parents=True)
+        subprocess.run(["git", "init", "-q", str(path)], capture_output=True, check=True)
+
+    def cli(self, *args):
+        with contextlib.redirect_stdout(io.StringIO()):
+            kit.run(kit.parser().parse_args(["--root", str(self.project), *args]))
+
+    def init(self, layout, *targets, limit=10, apply=True):
+        arguments = ["init", "--layout", layout, "--providers", "claude,codex,antigravity",
+                     "--max-workers", str(limit)]
+        for target in targets:
+            arguments.extend(["--target", target])
+        if apply:
+            arguments.append("--apply")
+        self.cli(*arguments)
+
+    def fake_orca(self, *args):
+        self.agent_calls.append(args)
+        if args[:2] == ("repo", "list"):
+            return {"repos": []}
+        if args[:2] == ("repo", "add"):
+            return {"repo": {"id": f"repo-{Path(args[3]).name}"}}
+        if args[:2] == ("agent", "installed"):
+            return {"agents": [{"id": agent} for agent in ("claude", "codex", "antigravity")]}
+        if args[:2] == ("worktree", "create"):
+            name = args[args.index("--name") + 1]
+            return {"worktree": {"id": f"repo::/checkout/{name}"}, "launch": {"ok": True}}
+        if args[:2] == ("agent", "launch"):
+            return {"outcome": {"kind": "terminal"}}
+        raise AssertionError(args)
+
+    def start(self, number, name="repo", *other):
+        brief = self.folder / "brief.md"
+        brief.write_text("Alterar somente os arquivos envolvidos. Testar.", encoding="utf-8")
+        self.cli("start", f"tarefa-{number}", "--target", name, "--brief", str(brief), "--apply", *other)
+        return brief
+
+    def test_monorepo_e_previa_sem_escrita(self):
+        self.git_init(self.project)
+        (self.project / "frontend").mkdir()
+        self.init("monorepo", "front=frontend", apply=False)
+        self.assertFalse((self.project / kit.CONFIG).exists())
+        self.init("monorepo", "front=frontend")
+        with patch.object(kit, "orca", side_effect=self.fake_orca):
+            self.start(1, "front")
+        call = next(args for args in self.agent_calls if args[:2] == ("worktree", "create"))
+        self.assertIn("--no-parent", call)
+        self.assertIn("Escopo de edição relativo ao checkout: frontend.", call[-1])
+
+    def test_colecao_com_raizes_git_separadas(self):
+        self.git_init(self.project / "frontend" / "web")
+        self.git_init(self.project / "backend" / "api")
+        self.init("colecao", "front=frontend/web", "api=backend/api")
+        with patch.object(kit, "orca", side_effect=self.fake_orca):
+            self.start(1, "api")
+        call = next(args for args in self.agent_calls if args[:2] == ("worktree", "create"))
+        self.assertIn("id:repo-api", call)
+        self.assertIn(f"path:{self.project}", call)
+        self.assertIn("--parent-worktree", call)
+
+    def test_rejeita_alvo_fora_do_projeto(self):
+        self.git_init(self.project)
+        with self.assertRaises(kit.KitError):
+            self.init("colecao", "outro=..")
+        self.assertFalse((self.project / kit.CONFIG).exists())
+
+    def test_dez_vagas_e_liberacao_com_worktree_preservado(self):
+        self.git_init(self.project)
+        self.init("repo")
+        with patch.object(kit, "orca", side_effect=self.fake_orca):
+            for number in range(10):
+                self.start(number)
+            with self.assertRaisesRegex(kit.KitError, "Limite de devs"):
+                self.start(10)
+            self.cli("complete", "tarefa-0")
+            self.start(10)
+        history = kit.tasks(self.state / "tasks.json")
+        self.assertEqual("finished", history["tarefa-0"]["state"])
+        self.assertEqual("id:repo::/checkout/tarefa-0", history["tarefa-0"]["selector"])
+
+    def test_troca_mantem_worktree_e_exige_editor_anterior_parado(self):
+        self.git_init(self.project)
+        self.init("repo")
+        with patch.object(kit, "orca", side_effect=self.fake_orca):
+            brief = self.start(1)
+            with self.assertRaisesRegex(kit.KitError, "Encerre a edição"):
+                self.cli("resume", "tarefa-1", "--brief", str(brief), "--apply")
+            self.cli("resume", "tarefa-1", "--brief", str(brief), "--previous-stopped", "--apply")
+        launches = [call for call in self.agent_calls if call[:2] == ("agent", "launch")]
+        self.assertEqual(1, len(launches))
+        self.assertIn("id:repo::/checkout/tarefa-1", launches[0])
+        self.assertIn("codex", launches[0])
+
+    def test_instalacao_repetida_preserva_outra_versao(self):
+        self.cli("install-skill", "--providers", "claude,codex,antigravity", "--apply")
+        self.cli("install-skill", "--providers", "claude,codex,antigravity", "--apply")
+        existing = self.project / ".claude/skills/orquestra-portatil/SKILL.md"
+        existing.write_text("edição local", encoding="utf-8")
+        with self.assertRaisesRegex(kit.KitError, "outra versão"):
+            self.cli("install-skill", "--providers", "claude,codex", "--apply")
+        self.assertEqual("edição local", existing.read_text(encoding="utf-8"))
+
+    def test_reserva_sobrevive_falha_e_recupera_worktree_real(self):
+        self.git_init(self.project)
+        self.init("repo", limit=1)
+
+        def create_sem_resposta(*args):
+            if args[:2] == ("worktree", "create"):
+                raise kit.KitError("runtime_timeout")
+            return self.fake_orca(*args)
+
+        with patch.object(kit, "orca", side_effect=create_sem_resposta):
+            with self.assertRaisesRegex(kit.KitError, "runtime_timeout"):
+                self.start(1)
+        record = kit.tasks(self.state / "tasks.json")["tarefa-1"]
+        self.assertEqual("reserved", record["state"])
+        with patch.object(kit, "orca", return_value={
+            "truncated": False, "worktrees": [{"id": "repo::/checkout/existente", "comment": record["marker"]}]
+        }):
+            self.cli("recover", "tarefa-1")
+        self.assertEqual("id:repo::/checkout/existente", kit.tasks(self.state / "tasks.json")["tarefa-1"]["selector"])
+
+
+if __name__ == "__main__":
+    unittest.main()
