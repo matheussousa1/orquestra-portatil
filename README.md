@@ -1,28 +1,47 @@
 # Orquestra Portátil
 
-Orquestração de tarefas no Orca para quem usa Claude Code, Codex e Google Antigravity ou Gemini CLI em projetos diferentes. Um kit para Windows, WSL 2 e macOS, com Python e Git no host de trabalho.
+Orquestração de sessões no Orca para quem usa Claude Code, Codex e Google Antigravity ou Gemini CLI. Um kit para Windows, WSL 2 e macOS, com Python e Git no host de trabalho.
 
-- A principal coordena a partir da pasta global do projeto.
-- Cada tarefa de implementação recebe um worktree próprio na raiz Git correta. Um auditor pode atuar sob demanda.
-- A ordem dos agentes e o número de devs simultâneos são configuráveis. A troca de fornecedor reaproveita o worktree e inicia outra conversa com um resumo curto.
-- O kit aceita a documentação que já existe. SDD é opcional. A pasta local `localkit/` guarda orientação curta e passagens úteis, fora do Git.
+O modelo é o de **postos fixos**: uma sessão principal e postos permanentes, cada um na sua pasta e com o seu nome.
+
+```text
+Projetos/
+├── meu-projeto/            principal - meu-projeto   (checkout principal)
+├── meu-projeto-dev2/       dev2 - meu-projeto        (tarefas pesadas)
+├── meu-projeto-dev3/       dev3 - meu-projeto        (tarefas leves)
+└── meu-projeto-auditor/    auditor - meu-projeto     (só quando pedido)
+```
+
+- Os postos são worktrees Git **irmãos** do projeto, nunca uma pasta `.worktree/` dentro dele. Nascem da base remota (`origin/<base>`), nunca do HEAD da principal.
+- A pasta do posto é reaproveitada. Cada tarefa recebe uma branch nova nela.
+- Cada sessão abre com o nome `<posto> - <projeto>` e com as regras do seu papel: [principal](skills/orquestra-portatil/references/regras-principal.md), [dev](skills/orquestra-portatil/references/regras-dev.md) e [auditor](skills/orquestra-portatil/references/regras-auditor.md).
+- A principal distribui, só com o OK da pessoa, e é a única que roda a verificação completa, faz push e abre PR, uma de cada vez.
+- A troca de fornecedor reaproveita a pasta e a branch, e abre outra conversa com uma passagem curta.
+- O kit aceita a documentação que já existe. A pasta `localkit/`, fora do Git, guarda notas curtas e passagens.
+
+Para um projeto que prefere um worktree por tarefa, use `init --posts none`.
 
 ## Comece aqui
 
-Clone o kit ao lado do projeto. Abra um terminal Orca **na pasta do projeto e no host em que ele roda**. Mantenha duas pastas distintas, uma com este kit e outra com o código.
+Clone o kit ao lado do projeto. Abra um terminal Orca **na pasta do projeto e no host em que ele roda**.
 
 ```text
 git clone https://github.com/matheussousa1/orquestra-portatil.git
+cd meu-projeto
+py -3 ../orquestra-portatil/skills/orquestra-portatil/scripts/orquestra.py init --layout repo --providers claude --base-ref main --apply
+py -3 ../orquestra-portatil/skills/orquestra-portatil/scripts/orquestra.py postos --apply
 ```
+
+No macOS e no WSL, use `python3` no lugar de `py -3`. Cada comando sem `--apply` mostra antes uma prévia do que vai fazer.
 
 [Manual de instalação e utilização](skills/orquestra-portatil/references/manual.md) · [Skill para os agentes](skills/orquestra-portatil/SKILL.md)
 
 ## Requisitos
 
-Git, Python 3.10+ e Orca com `repo add --kind`, `worktree create` e `agent launch`. Cada agente precisa de instalação e autenticação no host em que executará. Em Windows e macOS, use Orca nativo. Em WSL, use um **host WSL 2 registrado no Orca do Windows**. [Instalação do Orca](https://orca.dev/docs/install) · [Hosts WSL](https://orca.dev/docs/wsl-hosts)
+Git, Python 3.10+ e Orca com `repo add --kind`, `worktree set` e `agent launch`. Cada agente precisa de instalação e autenticação no host em que executará. Em Windows e macOS, use o Orca nativo. Em WSL, use um **host WSL 2 registrado no Orca do Windows**. [Instalação do Orca](https://orca.dev/docs/install) · [Hosts WSL](https://orca.dev/docs/wsl-hosts)
 
 ## Como o kit guarda a continuidade
 
-Configuração guiada pela skill, diagnóstico, instalação no projeto, abertura da principal, criação de worktrees por tarefa, limite local de devs e passagem assistida entre agentes. Contexto e histórico completo das conversas ficam nos fornecedores. O `localkit/` guarda notas de trabalho no diretório do projeto, fora da configuração dos fornecedores. O registro de vagas e worktrees fica no host que executa as tarefas. O manual explica como levar as notas a outra máquina pelos canais autorizados.
+O registro dos postos e das tarefas fica no host que as executa. O contexto e o histórico das conversas ficam nos fornecedores. O `localkit/` guarda as notas de trabalho no diretório do projeto. O manual explica como levar as notas a outra máquina pelos canais autorizados.
 
-Use a tag `v0.2.0` para reproduzir esta versão. O kit é distribuído sob a [licença MIT](LICENSE).
+Use a tag `v0.3.0` para reproduzir esta versão. O kit é distribuído sob a [licença MIT](LICENSE).

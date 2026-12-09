@@ -3,6 +3,7 @@
 import argparse
 from contextlib import contextmanager
 import hashlib
+import itertools
 import json
 import os
 from pathlib import Path
@@ -14,11 +15,13 @@ import sys
 import tempfile
 
 
-VERSION = "0.2.0"
+VERSION = "0.3.0"
 MEMORY_DIRS = ("localkit", "local")
 MEMORY_FILE = "MEMORIA.md"
 CONFIG = ".orquestra.json"
 AGENTS = ("claude", "codex", "antigravity", "gemini")
+DEFAULT_POSTS = "dev2,dev3,auditor"
+RULES_DIR = Path(__file__).resolve().parent.parent / "references"
 IDENTIFIER = re.compile(r"[A-Za-z0-9][A-Za-z0-9_-]{0,63}\Z")
 
 
@@ -135,6 +138,12 @@ def validate(root, config):
     if config["schema"] != 1 or config["layout"] not in {"repo", "colecao", "monorepo"}:
         raise KitError("Schema ou estrutura de projeto desconhecida.")
     providers(config["providers"])
+    fixed = config.get("posts", [])
+    if not isinstance(fixed, list) or len(set(fixed)) != len(fixed):
+        raise KitError("A lista de postos deve conter nomes únicos.")
+    for post in fixed:
+        if not re.fullmatch(r"(?:dev[1-9][0-9]*|auditor(?:[1-9][0-9]*)?)", post):
+            raise KitError(f"Posto inválido: {post}. Use dev2, dev3 ou auditor.")
     memory_dir(config)
     if type(config["max_workers"]) is not int or config["max_workers"] < 1:
         raise KitError("O limite de devs precisa ser um inteiro positivo.")
@@ -193,7 +202,7 @@ def memory_path(owner, config):
     return resolved
 
 
-def prepare_memory(owner, config, apply):
+def prepare_memory(owner, config, apply, *, emit=True):
     folder = memory_path(owner, config)
     ignore = contained(folder, ".gitignore")
     notes = {
@@ -209,7 +218,8 @@ def prepare_memory(owner, config, apply):
                            "Use uma pasta local dedicada.")
     if folder.exists() and not folder.is_dir():
         raise KitError(f"O caminho da memória não é uma pasta: {folder}")
-    display({"pasta_memoria": str(folder), "dentro_de_git": in_repo, "aplicar": apply})
+    if emit:
+        display({"pasta_memoria": str(folder), "dentro_de_git": in_repo, "aplicar": apply})
     if not apply:
         return
     folder.mkdir(parents=True, exist_ok=True)
@@ -330,6 +340,197 @@ def repo_registration(path, kind, registered):
     return str(repo["id"])
 
 
+def task_base(repo, config):
+    """Ponto de partida de um posto ou de uma branch de tarefa.
+
+    Nunca o HEAD do checkout da principal: ele costuma estar numa branch de
+    trabalho, e a tarefa nasceria com commits que não são dela. Com remoto, o
+    kit busca antes e prefere a referência remota (origin/<base>)."""
+    has_origin = not execute(["git", "remote", "get-url", "origin"], cwd=repo).returncode
+    if has_origin:
+        fetched = execute(["git", "fetch", "--quiet", "origin"], cwd=repo)
+        if fetched.returncode:
+            raise KitError(f"git fetch origin falhou em {repo}: {fetched.stderr.strip()}")
+    wanted = config["base_ref"]
+    if wanted:
+        remote = f"origin/{wanted}"
+        if has_origin and not wanted.startswith("origin/") and not execute(
+                ["git", "rev-parse", "--verify", "--quiet", f"refs/remotes/{remote}"], cwd=repo).returncode:
+            return remote
+        return wanted
+    if has_origin:
+        head = execute(["git", "symbolic-ref", "--quiet", "--short", "refs/remotes/origin/HEAD"], cwd=repo)
+        if not head.returncode and head.stdout.strip():
+            return head.stdout.strip()
+    raise KitError("Defina a branch base (init --base-ref main): sem ela o posto nasceria do HEAD da principal.")
+
+
+def post_checkout(root, config, post, target):
+    if post not in config.get("posts", []):
+        raise KitError(f"Posto {post} não configurado.")
+    location = contained(root.parent, f"{root.name}-{post}")
+    if location != root.parent / f"{root.name}-{post}":
+        raise KitError("O posto precisa de pasta própria, sem redirecionamento.")
+    if config["layout"] == "colecao":
+        return contained(location, config["targets"][target])
+    return location
+
+
+def common_git(repo):
+    result = execute(["git", "rev-parse", "--path-format=absolute", "--git-common-dir"], cwd=repo)
+    if result.returncode:
+        raise KitError(f"Não foi possível ler a raiz Git comum de {repo}.")
+    return Path(result.stdout.strip()).resolve()
+
+
+def verify_post(path, repo):
+    if git_root(path) != path or common_git(path) != common_git(repo):
+        raise KitError(f"O posto {path} não é um worktree do repositório {repo}.")
+
+
+def session_name(post, root, config=None, target=None):
+    """Nome da sessão e da aba: `<posto> - <projeto>`, o endereço que a principal usa."""
+    name = f"{post} - {root.name}"
+    if config is not None and config["layout"] == "colecao" and target:
+        name += f" · {target}"
+    return name
+
+
+def fixed_posts(root, config, args):
+    names = config.get("posts", [])
+    if not names:
+        raise KitError("Defina a lista de postos com init --posts ou no arquivo de configuração.")
+    selected = [args.post] if args.post else names
+    targets = list(config["targets"]) if config["layout"] == "colecao" else [next(iter(config["targets"]))]
+    plan = []
+    for post, target in itertools.product(selected, targets):
+        repo = repo_path(root, config, target)
+        path = post_checkout(root, config, post, target)
+        if path.exists():
+            verify_post(path, repo)
+        plan.append((post, target, repo, path))
+    display([{"posto": post, "alvo": target, "repo": str(repo), "pasta": str(path), "existe": path.exists()}
+             for post, target, repo, path in plan])
+    if not args.apply:
+        return
+    registered = orca("repo", "list").get("repos", [])
+    kind = "folder" if config["layout"] == "colecao" else "git"
+    principal_id = repo_registration(root, kind, registered)
+    parent = []
+    if kind == "folder":
+        parent = ["--parent-worktree", f"path:{root}"]
+    else:
+        orca("worktree", "set", "--worktree", f"path:{root}", "--display-name", session_name("principal", root))
+    registered = orca("repo", "list").get("repos", [])
+    repos = {repo: repo_registration(repo, "git", registered) for repo in dict.fromkeys(row[2] for row in plan)}
+    for repo_id in set(repos.values()):
+        orca("repo", "set", "--repo", f"id:{repo_id}", "--external-worktree-visibility", "show")
+    for post, target, repo, path in plan:
+        if not path.exists():
+            path.parent.mkdir(parents=True, exist_ok=True)
+            base = task_base(repo, config)
+            result = execute(["git", "worktree", "add", "--detach", str(path), base], cwd=repo)
+            if result.returncode:
+                raise KitError(f"Git não criou o posto {path}: {result.stderr.strip()}")
+        verify_post(path, repo)
+        orca("worktree", "set", "--worktree", f"path:{path}", "--display-name",
+             session_name(post, root, config, target), *parent)
+    display({"principal": principal_id, "postos_preparados": len(plan)})
+
+
+def fixed_memory_context(path, repo, root, config):
+    sources = [(repo, "repositorio")]
+    if root != repo:
+        sources.append((root, "projeto"))
+    existing = [(contained(memory_path(owner, config), MEMORY_FILE), label) for owner, label in sources]
+    existing = [(source, label) for source, label in existing if source.is_file()]
+    if not existing:
+        return ""
+    prepare_memory(path, config, True, emit=False)
+    folder = memory_path(path, config)
+    references = []
+    for source, label in existing:
+        target = contained(folder, f".orquestra-portatil-{label}.md")
+        relative = target.relative_to(path).as_posix()
+        ignored = execute(["git", "check-ignore", "-q", "--", relative], cwd=path)
+        if ignored.returncode or target != folder / f".orquestra-portatil-{label}.md":
+            raise KitError(f"O Git precisa ignorar a cópia da memória local: {relative}")
+        data = source.read_text(encoding="utf-8-sig")
+        with tempfile.NamedTemporaryFile(mode="w", encoding="utf-8", newline="\n",
+                                         dir=folder, delete=False) as output:
+            temporary = Path(output.name)
+            output.write(data)
+        try:
+            temporary.replace(target)
+        finally:
+            temporary.unlink(missing_ok=True)
+        references.append(relative)
+    return (" Memória local disponível dentro deste checkout: " + " | ".join(references)
+            + ". Leia só as seções pertinentes. As regras e a especificação vigentes prevalecem.")
+
+
+def start_at_post(root, config, args, content):
+    post = args.post
+    expected = "auditor" if post.startswith("auditor") else "dev"
+    if args.role != expected:
+        raise KitError(f"O posto {post} exige --role {expected}.")
+    path = post_checkout(root, config, post, args.target)
+    repo = repo_path(root, config, args.target)
+    branch = args.branch or "task/" + args.task
+    if branch.startswith("-") or execute(["git", "check-ref-format", "--branch", branch], cwd=repo).returncode:
+        raise KitError(f"Branch inválida: {branch}")
+    key = args.task.casefold()
+    scope = config["targets"][args.target] if config["layout"] == "monorepo" else "."
+    if not args.apply:
+        display({"task": args.task, "posto": post, "pasta": str(path), "branch": branch, "executado": False})
+        return
+    verify_post(path, repo)
+    state = state_dir(root) / "tasks.json"
+    with mutation(state) as history:
+        if key in history:
+            raise KitError("A tarefa já tem um posto registrado. Use status ou resume.")
+        active = [info for info in history.values() if info["state"] != "finished"]
+        if any(info.get("post") == post for info in active):
+            raise KitError(f"O posto {post} está ocupado.")
+        if expected == "dev" and sum(info["role"] == "dev" for info in active) >= config["max_workers"]:
+            raise KitError("Limite de devs ativos atingido.")
+        dirty = execute(["git", "status", "--porcelain", "--untracked-files=normal"], cwd=path)
+        if dirty.returncode or dirty.stdout:
+            raise KitError(f"Há alterações locais em {path}. Preserve-as antes de aceitar outra tarefa.")
+        ref_check = execute(["git", "show-ref", "--verify", "--quiet", f"refs/heads/{branch}"], cwd=repo)
+        if ref_check.returncode != 1:
+            raise KitError(f"A branch já existe ou não pôde ser validada: {branch}")
+        workspace = orca("worktree", "show", "--worktree", f"path:{path}").get("worktree", {})
+        if not workspace.get("id"):
+            raise KitError("Posto sem identificador no Orca. Rode postos --apply e confira o cadastro.")
+        selector = f"id:{workspace['id']}"
+        agent = None
+        model = []
+        if not args.prepare_only:
+            agent = select_agent(config, args.agent, selector=("--worktree", selector))
+            model = model_flags(config, agent, args.role)
+        base = task_base(repo, config)
+        switched = execute(["git", "switch", "-c", branch, base], cwd=path)
+        if switched.returncode:
+            raise KitError(f"Git recusou a branch no posto: {switched.stderr.strip()}")
+        record = {"role": args.role, "post": post, "branch": branch, "agent": agent, "target": args.target,
+                  "state": "active", "selector": selector, "scope": scope}
+        history[key] = record
+        write_json(state, history)
+        result = {}
+        if agent:
+            memory = fixed_memory_context(path, repo, root, config)
+            record.update(state="resuming", candidate=agent, agent=None)
+            write_json(state, history)
+            result = orca("agent", "launch", "--worktree", selector, "--agent", agent, *model,
+                          "--prompt", launch_prompt(args.task, args.role, scope, content, memory,
+                                                    session_name(post, root, config, args.target)))
+            record.update(agent=agent, state="active")
+            del record["candidate"]
+            write_json(state, history)
+        display({"task": args.task, **record, "launch": result.get("launch", result)})
+
+
 def available_at(repo):
     return ("--worktree", f"path:{repo}")
 
@@ -338,12 +539,20 @@ def display(value):
     print(json.dumps(value, ensure_ascii=False, indent=2))
 
 
-def launch_prompt(task, role, scope, content, memory=""):
-    return (f"Trabalho {task}, papel {role}. Use o checkout desta sessão. "
+def role_rules(role):
+    """Regras do posto, lidas da skill e passadas no prompt: o checkout do posto
+    não tem a skill instalada, e uma regra que a sessão não recebe não vale."""
+    path = RULES_DIR / f"regras-{role}.md"
+    return "\n\n" + path.read_text(encoding="utf-8") if path.is_file() else ""
+
+
+def launch_prompt(task, role, scope, content, memory="", name=""):
+    who = f"Seu nome nesta orquestra é `{name}`. " if name else ""
+    return (who + f"Trabalho {task}, papel {role}. Use o checkout desta sessão. "
             f"Escopo de edição relativo ao checkout: {scope}. "
             "Leia as instruções deste repositório e as referências ligadas à tarefa. "
             "Entregue resumo, testes, impedimentos e próxima ação. Siga as regras locais de publicação."
-            + memory + "\n\n" + content)
+            + memory + role_rules(role) + "\n\n" + content)
 
 
 def read_brief(path):
@@ -359,6 +568,15 @@ def create_task(root, config, args):
     scope = config["targets"][args.target] if config["layout"] == "monorepo" else "."
     state = state_dir(root) / "tasks.json"
     content = read_brief(args.brief)
+    if config.get("posts"):
+        if not args.post:
+            raise KitError("Este projeto usa postos fixos. Escolha um posto com --post.")
+        if args.prepare_only and args.agent:
+            raise KitError("Escolha --agent ao iniciar a sessão, depois da preparação.")
+        start_at_post(root, config, args, content)
+        return
+    if args.post or args.branch:
+        raise KitError("--post e --branch são opções para projetos com postos fixos.")
     agent = args.agent or config["providers"][0]
     if args.prepare_only and args.agent:
         raise KitError("Escolha --agent ao iniciar a sessão, depois da preparação.")
@@ -428,12 +646,21 @@ def resume_task(root, config, args):
         agent = select_agent(config, args.agent, record["agent"], ("--worktree", selector))
         model = model_flags(config, agent, record["role"])
         owner = repo_path(root, config, record["target"])
-        memory = memory_instruction(owner, root, config, include_global=True)
+        if record.get("post"):
+            checkout = post_checkout(root, config, record["post"], record["target"])
+            verify_post(checkout, owner)
+            branch = execute(["git", "branch", "--show-current"], cwd=checkout)
+            if branch.returncode or branch.stdout.strip() != record["branch"]:
+                raise KitError("A branch do posto mudou. Confira a tarefa antes de retomar.")
+            memory = fixed_memory_context(checkout, owner, root, config)
+        else:
+            memory = memory_instruction(owner, root, config, include_global=True)
+        name = session_name(record["post"], root, config, record["target"]) if record.get("post") else ""
         record["state"] = "resuming"
         record["candidate"] = agent
         write_json(state, history)
         result = orca("agent", "launch", "--worktree", selector, "--agent", agent, *model,
-                      "--prompt", launch_prompt(args.task, record["role"], record["scope"], content, memory))
+                      "--prompt", launch_prompt(args.task, record["role"], record["scope"], content, memory, name))
         record.update(agent=agent, state="active")
         del record["candidate"]
         write_json(state, history)
@@ -474,7 +701,7 @@ def initialize(root, args):
                             "targets": {"repo": "."} if args.layout == "repo" else overrides,
                             "providers": args.providers.split(","), "max_workers": args.max_workers,
                             "base_ref": args.base_ref, "setup_hooks": args.setup_hooks, "models": {},
-                            "memory_dir": args.memory_dir})
+                            "memory_dir": args.memory_dir, "posts": [] if args.posts in ("", "none") else args.posts.split(",")})
     if args.apply:
         if (root / CONFIG).exists():
             raise KitError(f"Configuração existente. Preserve {CONFIG} e use localkit após revisá-la.")
@@ -531,10 +758,14 @@ def principal(root, config, args):
         raise KitError("Já existe uma sessão ativa nesta pasta. Reuse a principal aberta.")
     agent = select_agent(config, args.agent, selector=selector)
     flags = model_flags(config, agent, "principal")
-    prompt = ("Você é a sessão principal. Coordene o projeto neste diretório, preservando as regras "
+    prompt = (f"Seu nome nesta orquestra é `{session_name('principal', root)}`. "
+              "Você é a sessão principal. Coordene o projeto neste diretório, preservando as regras "
               "e o SDD se houver. Use as especificações e tickets que já existem. "
               "Consulte .orquestra.json e a skill orquestra-portatil quando disponível. "
-              "Aguarde a tarefa ou o pedido de configuração." + memory_instruction(root, root, config))
+              "Aguarde a tarefa ou o pedido de configuração." + memory_instruction(root, root, config)
+              + role_rules("principal"))
+    if args.brief:
+        prompt += "\n\n" + read_brief(args.brief)
     result = orca("agent", "launch", *selector, "--agent", agent, *flags, "--prompt", prompt)
     display({"abrir_principal_em": str(root), "agente": agent, "launch": result.get("launch", result)})
 
@@ -551,6 +782,11 @@ def parser():
     init.add_argument("--max-workers", type=int, default=2)
     init.add_argument("--base-ref")
     init.add_argument("--setup-hooks", action="store_true")
+    init.add_argument("--posts", default=DEFAULT_POSTS,
+                      help="postos fixos (padrão dev2,dev3,auditor); none = um worktree por tarefa")
+    posts = modes.add_parser("postos", help="prepara e cadastra as pastas fixas no Orca")
+    posts.add_argument("--post", help="prepara apenas um dos postos configurados")
+    posts.add_argument("--apply", action="store_true")
     init.add_argument("--memory-dir", choices=MEMORY_DIRS, default="localkit")
     local_memory = modes.add_parser("localkit", help="prepara a memória local ignorada pelo Git")
     local_memory.add_argument("--target", help="repositório que mantém sua própria memória")
@@ -561,9 +797,12 @@ def parser():
     check.add_argument("--offline", action="store_true", help="consulta apenas Git e a configuração, sem Orca")
     main = modes.add_parser("principal", help="abre a principal no projeto global")
     main.add_argument("--agent", choices=AGENTS)
+    main.add_argument("--brief", type=Path, help="contexto adicional da principal")
     start = modes.add_parser("start", help="cria worktree e inicia dev ou auditor")
     start.add_argument("task")
     start.add_argument("--target", required=True)
+    start.add_argument("--post", help="identifica o posto fixo")
+    start.add_argument("--branch", help="override da branch para o posto fixo")
     start.add_argument("--role", choices=("dev", "auditor"), default="dev")
     start.add_argument("--prepare-only", action="store_true", help="cria o worktree e deixa a sessão para depois")
     resume = modes.add_parser("resume", help="troca o agente no mesmo worktree")
@@ -596,6 +835,8 @@ def run(args):
     config = load_config(root)
     if args.mode == "principal":
         principal(root, config, args)
+    elif args.mode == "postos":
+        fixed_posts(root, config, args)
     elif args.mode == "start":
         create_task(root, config, args)
     elif args.mode == "resume":

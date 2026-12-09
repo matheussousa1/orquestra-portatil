@@ -35,9 +35,9 @@ class KitTest(unittest.TestCase):
         with contextlib.redirect_stdout(io.StringIO()):
             kit.run(kit.parser().parse_args(["--root", str(self.project), *args]))
 
-    def init(self, layout, *targets, limit=10, apply=True):
+    def init(self, layout, *targets, limit=10, apply=True, posts="none"):
         arguments = ["init", "--layout", layout, "--providers", "claude,codex,antigravity",
-                     "--max-workers", str(limit)]
+                     "--max-workers", str(limit), "--posts", posts]
         for target in targets:
             arguments.extend(["--target", target])
         if apply:
@@ -201,6 +201,99 @@ class KitTest(unittest.TestCase):
             self.init("repo")
         self.assertFalse((self.project / kit.CONFIG).exists())
         self.assertFalse((folder / ".gitignore").exists())
+
+    def test_posto_fixo_reutiliza_pasta_e_preserva_alteracoes(self):
+        self.git_init(self.project)
+        subprocess.run(["git", "-C", str(self.project), "-c", "user.name=Teste",
+                        "-c", "user.email=teste@example.invalid", "commit", "--allow-empty", "-m", "Base"],
+                       capture_output=True, check=True)
+        base = subprocess.check_output(["git", "-C", str(self.project), "branch", "--show-current"],
+                                       text=True).strip()
+        self.cli("init", "--layout", "repo", "--providers", "codex", "--base-ref", base, "--apply")
+        path = self.folder / f"{self.project.name}-dev2"
+        subprocess.run(["git", "-C", str(self.project), "worktree", "add", "--detach", str(path)],
+                       capture_output=True, check=True)
+        brief = self.folder / "brief.md"
+        brief.write_text("Verificar o posto fixo.", encoding="utf-8")
+        (self.project / "localkit" / "MEMORIA.md").write_text("Regra de ensaio.", encoding="utf-8")
+        config = kit.load_config(self.project)
+        prompt = kit.fixed_memory_context(path, self.project, self.project, config)
+        cache = "localkit/.orquestra-portatil-repositorio.md"
+        self.assertIn(cache, prompt)
+        self.assertNotIn("Regra de ensaio.", prompt)
+        self.assertEqual("Regra de ensaio.", (path / cache).read_text(encoding="utf-8"))
+        subprocess.run(["git", "-C", str(path), "check-ignore", "-q", "--", cache],
+                       capture_output=True, check=True)
+
+        def assign(task):
+            self.cli("start", task, "--target", "repo", "--post", "dev2", "--brief", str(brief),
+                     "--prepare-only", "--apply")
+
+        with patch.object(kit, "orca", return_value={"worktree": {"id": "repo::/posto/dev2"}}):
+            assign("primeira")
+            with self.assertRaisesRegex(kit.KitError, "ocupado"):
+                assign("segunda")
+            self.cli("complete", "primeira")
+            dirty = path / "trabalho.md"
+            dirty.write_text("dado local", encoding="utf-8")
+            with self.assertRaisesRegex(kit.KitError, "alterações locais"):
+                assign("segunda")
+            self.assertEqual("dado local", dirty.read_text(encoding="utf-8"))
+            subprocess.run(["git", "-C", str(path), "add", "--", "trabalho.md"], capture_output=True, check=True)
+            subprocess.run(["git", "-C", str(path), "-c", "user.name=Teste",
+                            "-c", "user.email=teste@example.invalid", "commit", "-m", "Preserva resultado"],
+                           capture_output=True, check=True)
+            assign("segunda")
+
+        branch = subprocess.check_output(["git", "-C", str(path), "branch", "--show-current"], text=True).strip()
+        history = kit.tasks(self.state / "tasks.json")
+        self.assertEqual("task/segunda", branch)
+        self.assertEqual(history["primeira"]["selector"], history["segunda"]["selector"])
+        first = subprocess.check_output(["git", "-C", str(path), "show", "task/primeira:trabalho.md"], text=True)
+        self.assertEqual("dado local", first)
+
+
+    def commit(self, path, message):
+        subprocess.run(["git", "-C", str(path), "-c", "user.name=Teste", "-c", "user.email=teste@example.invalid",
+                        "commit", "--allow-empty", "-q", "-m", message], capture_output=True, check=True)
+
+    def test_init_usa_postos_fixos_por_padrao(self):
+        self.git_init(self.project)
+        self.cli("init", "--layout", "repo", "--providers", "claude", "--base-ref", "main", "--apply")
+        self.assertEqual(["dev2", "dev3", "auditor"], kit.load_config(self.project)["posts"])
+
+    def test_base_da_tarefa_e_a_remota_nunca_o_head_da_principal(self):
+        remote = self.folder / "remoto.git"
+        subprocess.run(["git", "init", "-q", "--bare", str(remote)], capture_output=True, check=True)
+        self.git_init(self.project)
+        subprocess.run(["git", "-C", str(self.project), "switch", "-q", "-c", "main"], capture_output=True)
+        self.commit(self.project, "Base")
+        subprocess.run(["git", "-C", str(self.project), "remote", "add", "origin", str(remote)], check=True)
+        subprocess.run(["git", "-C", str(self.project), "push", "-q", "origin", "main"], capture_output=True, check=True)
+        subprocess.run(["git", "-C", str(self.project), "switch", "-q", "-c", "feat/trabalho-da-principal"],
+                       capture_output=True, check=True)
+        self.commit(self.project, "Commit que nao e da tarefa")
+        self.assertEqual("origin/main", kit.task_base(self.project, {"base_ref": "main"}))
+        with self.assertRaisesRegex(kit.KitError, "base-ref"):
+            kit.task_base(self.project, {"base_ref": None})
+
+    def test_sem_base_e_sem_remoto_recusa_em_vez_de_usar_o_head(self):
+        self.git_init(self.project)
+        self.commit(self.project, "Base")
+        with self.assertRaisesRegex(kit.KitError, "HEAD da principal"):
+            kit.task_base(self.project, {"base_ref": None})
+
+    def test_prompt_do_posto_traz_nome_e_regras_do_papel(self):
+        config = {"layout": "repo"}
+        name = kit.session_name("dev2", self.project, config, "repo")
+        self.assertEqual(f"dev2 - {self.project.name}", name)
+        prompt = kit.launch_prompt("tarefa-1", "dev", ".", "Briefing.", name=name)
+        self.assertIn(f"`dev2 - {self.project.name}`", prompt)
+        self.assertIn("você é um dev da orquestra", prompt)
+        self.assertIn("você é o auditor", kit.launch_prompt("t", "auditor", ".", "b"))
+        self.assertIn("principal da orquestra", kit.role_rules("principal"))
+        colecao = kit.session_name("dev3", self.project, {"layout": "colecao"}, "api")
+        self.assertEqual(f"dev3 - {self.project.name} · api", colecao)
 
 
 if __name__ == "__main__":

@@ -18,9 +18,9 @@ Instale e autentique os agentes que sua empresa permite. Em contas individuais d
 
 | Estrutura real | Principal | Devs e auditor |
 | --- | --- | --- |
-| **Um repositório**. O Git está na própria raiz do projeto. | Raiz desse projeto. | Cada tarefa recebe worktree do mesmo Git. |
-| **Monorepo**. `SaaS/` tem o Git e `frontend/` e `backend/` são apenas subpastas. | Raiz `SaaS/`. | Cada tarefa abre na raiz do worktree do monorepo. A configuração limita o escopo de trabalho à subpasta. Use uma task transversal se a alteração fizer parte da mesma entrega. |
-| **Coleção**. `SaaS/` contém repositórios Git separados, por exemplo `frontend/` e `backend/`. | Pasta global `SaaS/`, cadastrada como workspace de pasta no Orca. | Cada tarefa vai para o Git do aplicativo afetado. Os worktrees ficam associados à pasta global no Orca. Se a entrega atravessar dois repositórios, use duas tarefas vinculadas à mesma entrega. |
+| **Um repositório**. O Git está na própria raiz do projeto. | Raiz desse projeto. | Postos fixos nas pastas irmãs `projeto-dev2/`, `projeto-dev3/` e `projeto-auditor/`, uma branch por tarefa. |
+| **Monorepo**. `SaaS/` tem o Git e `frontend/` e `backend/` são apenas subpastas. | Raiz `SaaS/`. | Cada posto é um worktree do monorepo, irmão de `SaaS/`. A configuração limita o escopo de trabalho à subpasta. Use uma task transversal se a alteração fizer parte da mesma entrega. |
+| **Coleção**. `SaaS/` contém repositórios Git separados, por exemplo `frontend/` e `backend/`. | Pasta global `SaaS/`, cadastrada como workspace de pasta no Orca. | Cada posto tem um worktree de cada Git (`SaaS-dev2/frontend/`, `SaaS-dev2/backend/`), e a tarefa vai para o Git do aplicativo afetado. Os worktrees ficam associados à pasta global no Orca. Se a entrega atravessar dois repositórios, use duas tarefas vinculadas à mesma entrega. |
 
 Descubra cada raiz com `git rev-parse --show-toplevel` dentro da pasta candidata. Isso distingue agrupamento de pastas de uma raiz Git real.
 
@@ -83,7 +83,30 @@ A abertura da sessão referencia a memória por caminho quando ela existe. O age
 
 **Em outra máquina**, o clone traz os documentos versionados. A pasta ignorada só acompanha o trabalho se você a copiar ou sincronizar por um local autorizado pela empresa. Use uma cópia privada aprovada para notas e passagens, e mantenha as regras compartilhadas nos documentos versionados do projeto. O kit usa arquivos simples e independe de uma pasta de configuração do Claude, do Codex ou do Google.
 
-## 5. Abra a principal e execute uma tarefa
+## 5. Postos fixos no Orca
+
+Os postos fixos são o padrão: o `init` já grava `"posts": ["dev2", "dev3", "auditor"]`. Para outra lista, use `--posts dev2,dev3,dev4,auditor`. Para voltar ao modelo de um worktree por tarefa, use `--posts none`. Prepare as pastas com `postos --apply`, depois de conferir a prévia do comando `postos`.
+
+O posto nasce da **base remota**, nunca do HEAD do checkout da principal. O kit roda `git fetch origin` e usa `origin/<base-ref>` quando essa referência existe. Sem `--base-ref`, usa `origin/HEAD`. Sem remoto e sem `--base-ref`, recusa, porque a principal costuma estar numa branch de trabalho e o posto herdaria commits que não são dele. A branch de cada tarefa segue a mesma regra.
+
+| Posto | Nome da sessão e da aba | Recebe |
+| --- | --- | --- |
+| principal | `principal - <projeto>` | Coordena, roda a verificação completa, faz push e abre PR. [Regras](regras-principal.md) |
+| dev2 | `dev2 - <projeto>` | Tarefas pesadas: regra de negócio, migração, concorrência, integração, segurança. [Regras](regras-dev.md) |
+| dev3 | `dev3 - <projeto>` | Tarefas leves: documentação, log, ajuste apontado numa revisão. [Regras](regras-dev.md) |
+| auditor | `auditor - <projeto>` | Uma auditoria por vez, só quando pedida. [Regras](regras-auditor.md) |
+
+O kit passa o nome e as regras do papel no prompt de abertura de cada sessão, porque o checkout do posto não tem a skill instalada. Para achar uma sessão, procure primeiro pelo nome. Se não achar pelo nome, procure pelo ID. Abra todas no mesmo modo de permissão: com modos diferentes, as mensagens entre elas ficam retidas.
+
+Cada posto instala as próprias dependências (`npm ci`, `composer install`). Nunca crie link para o `node_modules` ou o `vendor` de outra pasta: um `git worktree remove` segue o link e apaga as dependências da principal.
+
+Ao abrir uma sessão de posto fixo, o kit atualiza no localkit do worktree cópias ignoradas de MEMORIA.md do projeto e do repositório, quando disponíveis. A sessão usa os caminhos relativos à própria pasta. As notas originais seguem na raiz de cada projeto.
+
+Em um repositório, ficam as pastas irmãs `projeto-dev2/`, `projeto-dev3/` e `projeto-auditor/`. Em uma coleção, cada posto pode ter um worktree de front-end e outro de back-end em sua própria pasta. Ambos aparecem vinculados à pasta principal de coordenação no Orca.
+
+Atribua a tarefa com `start tarefa-123 --target backend --post dev2 --brief briefing.md --apply`. O kit cria a branch no checkout fixo. Um posto ocupado, uma branch já existente ou alterações locais impedem a próxima atribuição. Use `complete` após verificar a entrega. Para auditor use `--post auditor --role auditor`.
+
+## 6. Abra a principal e execute uma tarefa
 
 Use `principal` para abrir a coordenadora na raiz global. Se ela já estiver aberta, use aquela sessão. No chat da principal, você também pode escrever:
 
@@ -102,7 +125,7 @@ Worktrees isolam checkouts Git. Quando a tarefa levanta o sistema ou grava dados
 
 Para reservar e criar apenas o worktree, inclua a opção --prepare-only em start. Abra o agente depois com resume. Uma tarefa preparada ocupa vaga até ficar concluída.
 
-## 6. Troque de fornecedor ou recupere uma tentativa
+## 7. Troque de fornecedor ou recupere uma tentativa
 
 1. Pause ou encerre a edição do agente anterior no Orca. Preserve as mudanças que ele deixou no worktree.
 2. Copie o modelo local para um arquivo curto de passagem da tarefa e registre tarefa, branch/SHA, arquivos alterados, testes, bloqueios e próxima ação. Mantenha arquivos de passagem com conteúdo interno no ambiente autorizado.
@@ -122,6 +145,6 @@ Se a criação ou retomada perder a confirmação, confira o Orca e o `status`. 
 
 Se o agente estiver num serviço em nuvem sem acesso ao terminal desse Orca, as instruções da skill podem ser lidas ali e a etapa de operação deve ocorrer no host local ou remoto conectado onde está o checkout.
 
-## 7. Confira a versão
+## 8. Confira a versão
 
 Use `doctor` para conferir host, versões e detecção dos agentes. No caso de falha, confira se o Orca está aberto e se o terminal pertence ao host do projeto. A versão inicial usa a interface observada no Orca 1.4.292 do Windows. O kit usa os mesmos comandos documentados no WSL e no macOS. Na versão inicial, a suíte executou em Windows e WSL. Um teste real no Orca para Windows criou e associou o worktree de um repositório filho ao workspace da coleção, sem iniciar um agente. O host Orca do WSL e o macOS não passaram por teste de ponta a ponta. A troca entre agentes autenticados foi simulada na suíte.
