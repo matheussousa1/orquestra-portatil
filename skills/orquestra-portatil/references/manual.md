@@ -20,7 +20,7 @@ Instale e autentique os agentes que sua empresa permite. Em contas individuais d
 | --- | --- | --- |
 | **Um repositório**. O Git está na própria raiz do projeto. | Raiz desse projeto. | Cada tarefa recebe worktree do mesmo Git. |
 | **Monorepo**. `SaaS/` tem o Git e `frontend/` e `backend/` são apenas subpastas. | Raiz `SaaS/`. | Cada tarefa abre na raiz do worktree do monorepo. A configuração limita o escopo de trabalho à subpasta. Use uma task transversal se a alteração fizer parte da mesma entrega. |
-| **Coleção**. `SaaS/` contém repositórios Git separados, por exemplo `frontend/web/` e `backend/api/`. | Pasta global `SaaS/`, cadastrada como workspace de pasta no Orca. | Cada tarefa vai para o Git do aplicativo afetado. Os worktrees ficam associados à pasta global no Orca. Se a entrega atravessar dois repositórios, use duas tarefas vinculadas à mesma entrega. |
+| **Coleção**. `SaaS/` contém repositórios Git separados, por exemplo `frontend/` e `backend/`. | Pasta global `SaaS/`, cadastrada como workspace de pasta no Orca. | Cada tarefa vai para o Git do aplicativo afetado. Os worktrees ficam associados à pasta global no Orca. Se a entrega atravessar dois repositórios, use duas tarefas vinculadas à mesma entrega. |
 
 Descubra cada raiz com `git rev-parse --show-toplevel` dentro da pasta candidata. Isso distingue agrupamento de pastas de uma raiz Git real.
 
@@ -32,10 +32,11 @@ Exemplos supõem esta estrutura de diretórios irmãos. Saia do clone do kit e r
 Projetos/
   orquestra-portatil/
   SaaS/
+    localkit/             # notas globais e passagem local, fora do Git
     frontend/
-      web/
+      .git/
     backend/
-      api/
+      .git/
 ```
 
 Nos exemplos abaixo substitua `python3` por `py -3` no Windows. O mesmo caminho relativo com `/` funciona no PowerShell. Os comandos de instalação, configuração e abertura têm prévia por padrão. Após revisar a prévia, repita o comando com `--apply` para aplicar.
@@ -45,21 +46,44 @@ python3 ../orquestra-portatil/skills/orquestra-portatil/scripts/orquestra.py doc
 python3 ../orquestra-portatil/skills/orquestra-portatil/scripts/orquestra.py install-skill --providers claude,codex,antigravity
 ```
 
-Em uma coleção, instale a skill na raiz global para a principal. Para descobri-la também dentro de cada repositório filho, use `--root frontend/web` ou `--root backend/api` **antes** de `install-skill`. Esse passo pode criar arquivos no projeto escolhido. Combine com a equipe onde manter a skill do projeto.
+Em uma coleção, instale a skill na raiz global para a principal. Para descobri-la também dentro de cada repositório filho, use `--root frontend` ou `--root backend` **antes** de `install-skill`. Esse passo pode criar arquivos no projeto escolhido. Combine com a equipe onde manter a skill do projeto.
 
 A instalação usa uma fonte canônica. Codex e os agentes Google usam `.agents/skills`. Claude usa `.claude/skills`. Ao atualizar, confira a versão da cópia já instalada e substitua deliberadamente a pasta da skill. Cópias diferentes são preservadas pelo instalador. [Codex](https://learn.chatgpt.com/docs/build-skills#where-codex-loads-local-skills) · [Claude Code](https://code.claude.com/docs/en/skills) · [Antigravity](https://antigravity.google/docs/skills/) · [Gemini CLI](https://geminicli.com/docs/cli/skills/)
 
 Para uma **coleção com dois repositórios**:
 
 ```console
-python3 ../orquestra-portatil/skills/orquestra-portatil/scripts/orquestra.py init --layout colecao --target front=frontend/web --target api=backend/api --providers claude,codex,antigravity --max-workers 10
+python3 ../orquestra-portatil/skills/orquestra-portatil/scripts/orquestra.py init --layout colecao --target front=frontend --target api=backend --providers claude,codex,antigravity --max-workers 10
 ```
 
 Para um **monorepo** use `--layout monorepo --target front=frontend --target api=backend`. Para **um repositório** use `--layout repo`. Nesse caso o único alvo se chama `repo`.
 
 O comando `init` configura `.orquestra.json`. Use os agentes na ordem em que você prefere disponibilizá-los. `--base-ref` fixa uma referência Git aprovada. Sem esse parâmetro, vale a base do Orca de cada repositório. `--setup-hooks` permite que o Orca execute o setup conhecido do repositório ao criar o worktree. Sem ele, o kit pede `--setup skip`. Adicione modelos em `models` por agente e papel, por exemplo a estrutura `{"codex":{"dev":{"model":"ID disponível","effort":"medium"}}}`. Deixe vazio para usar o padrão de cada agente. O suporte a IDs e níveis depende do agente e da versão do Orca.
 
-## 4. Abra a principal e execute uma tarefa
+## 4. Mantenha memória curta no projeto
+
+`init --apply` prepara `localkit/` na raiz escolhida. Se a equipe usa `local/`, informe `--memory-dir local` na configuração inicial. Para um projeto que já está configurado, preserve `.orquestra.json` e use o comando `localkit`. Para usar o nome alternativo após instalar, defina `"memory_dir": "local"` no arquivo de configuração. Versões anteriores da configuração usam `localkit` por padrão.
+
+```console
+python3 ../orquestra-portatil/skills/orquestra-portatil/scripts/orquestra.py localkit
+python3 ../orquestra-portatil/skills/orquestra-portatil/scripts/orquestra.py localkit --apply
+python3 ../orquestra-portatil/skills/orquestra-portatil/scripts/orquestra.py localkit --target api --apply
+```
+
+O padrão para uma coleção é manter em `SaaS/localkit/` as decisões operacionais comuns ao front-end e ao back-end. Crie `backend/localkit/` ou `frontend/localkit/` quando houver notas próprias de um repositório. O kit prepara a exclusão pelo Git e preserva arquivos existentes. Se a pasta já contém arquivos versionados, escolha uma pasta local dedicada antes de guardar notas ali.
+
+| Onde registrar | O que guardar |
+| --- | --- |
+| `localkit/MEMORIA.md` | Índice curto de regras recorrentes, comandos de teste, decisões confirmadas e ponteiros para a documentação oficial. |
+| `localkit/MODELO-PASSAGEM.md` | Modelo que você pode copiar para uma passagem por tarefa, com branch, SHA, mudanças, testes e próxima ação. |
+| Documentos aprovados do projeto | Requisitos, critérios de aceite, decisões oficiais e regras que a equipe precisa receber com o Git. |
+| Histórico do fornecedor | Conversas e detalhes de trabalho que não precisam acompanhar cada retomada. |
+
+A abertura da sessão referencia a memória por caminho quando ela existe. O agente carrega apenas os trechos pertinentes. O worktree pode estar fora do checkout original. Se o agente estiver restrito à sua pasta, inclua as informações necessárias no briefing autorizado. Evite registrar credenciais, dados de clientes ou transcrições inteiras na memória.
+
+**Em outra máquina**, o clone traz os documentos versionados. A pasta ignorada só acompanha o trabalho se você a copiar ou sincronizar por um local autorizado pela empresa. Use uma cópia privada aprovada para notas e passagens, e mantenha as regras compartilhadas nos documentos versionados do projeto. O kit usa arquivos simples e independe de uma pasta de configuração do Claude, do Codex ou do Google.
+
+## 5. Abra a principal e execute uma tarefa
 
 Use `principal` para abrir a coordenadora na raiz global. Se ela já estiver aberta, use aquela sessão. No chat da principal, você também pode escrever:
 
@@ -78,17 +102,17 @@ Worktrees isolam checkouts Git. Quando a tarefa levanta o sistema ou grava dados
 
 Para reservar e criar apenas o worktree, inclua a opção --prepare-only em start. Abra o agente depois com resume. Uma tarefa preparada ocupa vaga até ficar concluída.
 
-## 5. Troque de fornecedor ou recupere uma tentativa
+## 6. Troque de fornecedor ou recupere uma tentativa
 
 1. Pause ou encerre a edição do agente anterior no Orca. Preserve as mudanças que ele deixou no worktree.
-2. Em um arquivo curto de passagem, registre tarefa, branch/SHA, arquivos alterados, testes, bloqueios e próxima ação. Mantenha arquivos de passagem com conteúdo interno no ambiente autorizado.
+2. Copie o modelo local para um arquivo curto de passagem da tarefa e registre tarefa, branch/SHA, arquivos alterados, testes, bloqueios e próxima ação. Mantenha arquivos de passagem com conteúdo interno no ambiente autorizado.
 3. Confira o novo agente na prévia. A ordem de troca é a lista configurada, pulando o agente anterior e CLIs indisponíveis. Para escolher explicitamente, use `--agent`. A instalação do CLI por si só não comprova login ou cota disponível.
 4. Abra uma conversa nova no **mesmo worktree**, usando a passagem. O histórico original fica no provedor anterior.
 
 ```console
 python3 ../orquestra-portatil/skills/orquestra-portatil/scripts/orquestra.py status
-python3 ../orquestra-portatil/skills/orquestra-portatil/scripts/orquestra.py resume tarefa-123 --brief passagem-tarefa-123.md --agent codex
-python3 ../orquestra-portatil/skills/orquestra-portatil/scripts/orquestra.py resume tarefa-123 --brief passagem-tarefa-123.md --agent codex --previous-stopped --apply
+python3 ../orquestra-portatil/skills/orquestra-portatil/scripts/orquestra.py resume tarefa-123 --brief localkit/passagem-tarefa-123.md --agent codex
+python3 ../orquestra-portatil/skills/orquestra-portatil/scripts/orquestra.py resume tarefa-123 --brief localkit/passagem-tarefa-123.md --agent codex --previous-stopped --apply
 python3 ../orquestra-portatil/skills/orquestra-portatil/scripts/orquestra.py complete tarefa-123
 ```
 
@@ -98,6 +122,6 @@ Se a criação ou retomada perder a confirmação, confira o Orca e o `status`. 
 
 Se o agente estiver num serviço em nuvem sem acesso ao terminal desse Orca, as instruções da skill podem ser lidas ali e a etapa de operação deve ocorrer no host local ou remoto conectado onde está o checkout.
 
-## 6. Confira a versão
+## 7. Confira a versão
 
 Use `doctor` para conferir host, versões e detecção dos agentes. No caso de falha, confira se o Orca está aberto e se o terminal pertence ao host do projeto. A versão inicial usa a interface observada no Orca 1.4.292 do Windows. O kit usa os mesmos comandos documentados no WSL e no macOS. Na versão inicial, a suíte executou em Windows e WSL. Um teste real no Orca para Windows criou e associou o worktree de um repositório filho ao workspace da coleção, sem iniciar um agente. O host Orca do WSL e o macOS não passaram por teste de ponta a ponta. A troca entre agentes autenticados foi simulada na suíte.

@@ -150,6 +150,58 @@ class KitTest(unittest.TestCase):
             self.cli("recover", "tarefa-1")
         self.assertEqual("id:repo::/checkout/existente", kit.tasks(self.state / "tasks.json")["tarefa-1"]["selector"])
 
+    def test_localkit_dentro_do_git_e_ignorado_e_nota_preservada(self):
+        self.git_init(self.project)
+        self.init("repo")
+        note = self.project / "localkit" / "MEMORIA.md"
+        self.assertTrue(note.is_file())
+        self.assertTrue((note.parent / "MODELO-PASSAGEM.md").is_file())
+        note.write_text("memória da equipe", encoding="utf-8")
+        self.cli("localkit", "--apply")
+        self.assertEqual("memória da equipe", note.read_text(encoding="utf-8"))
+        result = subprocess.run(["git", "status", "--porcelain", "--untracked-files=all"],
+                                cwd=self.project, capture_output=True, text=True, check=True)
+        self.assertNotIn("localkit", result.stdout)
+        self.assertIn(".orquestra.json", result.stdout)
+
+    def test_colecao_com_memoria_global_e_por_repo_sem_embutir_as_notas(self):
+        backend = self.project / "backend"
+        self.git_init(backend)
+        self.init("colecao", "api=backend")
+        global_note = self.project / "localkit" / "MEMORIA.md"
+        global_note.write_text("texto privado de exemplo", encoding="utf-8")
+        self.cli("localkit", "--target", "api", "--apply")
+        backend_note = backend / "localkit" / "MEMORIA.md"
+        self.assertTrue(backend_note.is_file())
+        with patch.object(kit, "orca", side_effect=self.fake_orca):
+            self.start(1, "api")
+        prompt = next(args[-1] for args in self.agent_calls if args[:2] == ("worktree", "create"))
+        self.assertIn(str(global_note), prompt)
+        self.assertIn(str(backend_note), prompt)
+        self.assertNotIn("texto privado de exemplo", prompt)
+
+    def test_alias_local_preserva_arquivo_existente(self):
+        self.git_init(self.project)
+        (self.project / "local").mkdir()
+        note = self.project / "local" / "MEMORIA.md"
+        note.write_text("usar sem reescrever", encoding="utf-8")
+        self.cli("init", "--layout", "repo", "--providers", "codex", "--memory-dir", "local", "--apply")
+        self.assertEqual("usar sem reescrever", note.read_text(encoding="utf-8"))
+        self.assertFalse((self.project / "localkit").exists())
+        self.assertEqual("local", kit.load_config(self.project)["memory_dir"])
+
+    def test_recusa_pasta_com_arquivo_ja_versionado(self):
+        self.git_init(self.project)
+        folder = self.project / "localkit"
+        folder.mkdir()
+        note = folder / "MEMORIA.md"
+        note.write_text("já indexado", encoding="utf-8")
+        subprocess.run(["git", "add", str(note)], cwd=self.project, capture_output=True, check=True)
+        with self.assertRaisesRegex(kit.KitError, "contém arquivos versionados"):
+            self.init("repo")
+        self.assertFalse((self.project / kit.CONFIG).exists())
+        self.assertFalse((folder / ".gitignore").exists())
+
 
 if __name__ == "__main__":
     unittest.main()

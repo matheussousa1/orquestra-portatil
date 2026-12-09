@@ -14,10 +14,37 @@ import sys
 import tempfile
 
 
-VERSION = "0.1.0"
+VERSION = "0.2.0"
+MEMORY_DIRS = ("localkit", "local")
+MEMORY_FILE = "MEMORIA.md"
 CONFIG = ".orquestra.json"
 AGENTS = ("claude", "codex", "antigravity", "gemini")
 IDENTIFIER = re.compile(r"[A-Za-z0-9][A-Za-z0-9_-]{0,63}\Z")
+
+
+MEMORY_TEMPLATE = """# Memória local do projeto
+
+Documentos de equipe, especificações e tickets continuam sendo as referências de trabalho.
+Registre aqui apenas fatos úteis para retomar o projeto sem reler o histórico.
+
+## Onde começar
+
+- Instruções e documentos vigentes:
+- Rotina de início e comandos de verificação:
+
+## Decisões recorrentes
+
+- Decisão confirmada, referência e condição para revisar:
+"""
+
+HANDOFF_TEMPLATE = """# Passagem
+
+- Tarefa e referência:
+- Repositório, branch e SHA:
+- Alterações locais:
+- Testes executados e resultado:
+- Próximo passo e impedimentos:
+"""
 
 
 class KitError(Exception):
@@ -108,6 +135,7 @@ def validate(root, config):
     if config["schema"] != 1 or config["layout"] not in {"repo", "colecao", "monorepo"}:
         raise KitError("Schema ou estrutura de projeto desconhecida.")
     providers(config["providers"])
+    memory_dir(config)
     if type(config["max_workers"]) is not int or config["max_workers"] < 1:
         raise KitError("O limite de devs precisa ser um inteiro positivo.")
     if not isinstance(config["setup_hooks"], bool) or not isinstance(config["models"], dict):
@@ -148,6 +176,84 @@ def write_json(path, payload, *, new=False):
 
 def load_config(root):
     return validate(root, json.loads((root / CONFIG).read_text(encoding="utf-8-sig")))
+
+
+def memory_dir(config):
+    name = config.get("memory_dir", "localkit")
+    if name not in MEMORY_DIRS:
+        raise KitError("A pasta de memória deve ser localkit ou local.")
+    return name
+
+
+def memory_path(owner, config):
+    path = owner / memory_dir(config)
+    resolved = contained(owner, memory_dir(config))
+    if path != resolved:
+        raise KitError(f"Use uma pasta real para a memória local: {path}")
+    return resolved
+
+
+def prepare_memory(owner, config, apply):
+    folder = memory_path(owner, config)
+    ignore = contained(folder, ".gitignore")
+    notes = {
+        contained(folder, MEMORY_FILE): MEMORY_TEMPLATE,
+        contained(folder, "MODELO-PASSAGEM.md"): HANDOFF_TEMPLATE,
+    }
+    repo_check = execute(["git", "rev-parse", "--is-inside-work-tree"], cwd=owner)
+    in_repo = repo_check.returncode == 0 and repo_check.stdout.strip() == "true"
+    if in_repo:
+        tracked = execute(["git", "ls-files", "-z", "--", memory_dir(config)], cwd=owner)
+        if tracked.returncode or tracked.stdout:
+            raise KitError(f"A pasta {folder} contém arquivos versionados ou não pôde ser verificada. "
+                           "Use uma pasta local dedicada.")
+    if folder.exists() and not folder.is_dir():
+        raise KitError(f"O caminho da memória não é uma pasta: {folder}")
+    display({"pasta_memoria": str(folder), "dentro_de_git": in_repo, "aplicar": apply})
+    if not apply:
+        return
+    folder.mkdir(parents=True, exist_ok=True)
+    try:
+        with ignore.open("x", encoding="utf-8", newline="\n") as output:
+            output.write("*\n")
+    except FileExistsError:
+        pass
+    if in_repo:
+        for path in (ignore, *notes):
+            relative = path.relative_to(owner).as_posix()
+            probe = execute(["git", "check-ignore", "-q", "--no-index", "--", relative], cwd=owner)
+            if probe.returncode != 0:
+                raise KitError(f"Git não ignora {relative}. Revise as regras da pasta antes de guardar notas.")
+    for path, content in notes.items():
+        try:
+            with path.open("x", encoding="utf-8", newline="\n") as output:
+                output.write(content)
+        except FileExistsError:
+            if not path.is_file():
+                raise KitError(f"O caminho reservado para documento não é um arquivo: {path}")
+
+
+def initialize_memory(root, args):
+    config = load_config(root)
+    owner = repo_path(root, config, args.target) if args.target else root
+    prepare_memory(owner, config, args.apply)
+
+
+def memory_instruction(owner, root, config, include_global=False):
+    owners = [owner]
+    if include_global and owner != root:
+        owners.append(root)
+    references = []
+    for current in owners:
+        folder = memory_path(current, config)
+        source = contained(folder, MEMORY_FILE)
+        if source.is_file():
+            references.append(str(source))
+    if not references:
+        return ""
+    return (" Memória local, somente quando pertinente e acessível neste host: "
+            + " | ".join(references)
+            + ". Leia só as seções necessárias. Use as regras e a especificação vigentes para decidir conflitos.")
 
 
 def state_dir(root):
@@ -232,12 +338,12 @@ def display(value):
     print(json.dumps(value, ensure_ascii=False, indent=2))
 
 
-def launch_prompt(task, role, scope, content):
+def launch_prompt(task, role, scope, content, memory=""):
     return (f"Trabalho {task}, papel {role}. Use o checkout desta sessão. "
             f"Escopo de edição relativo ao checkout: {scope}. "
             "Leia as instruções deste repositório e as referências ligadas à tarefa. "
-            "Entregue resumo, testes, impedimentos e próxima ação. Siga as regras locais de publicação.\n\n"
-            + content)
+            "Entregue resumo, testes, impedimentos e próxima ação. Siga as regras locais de publicação."
+            + memory + "\n\n" + content)
 
 
 def read_brief(path):
@@ -284,8 +390,9 @@ def create_task(root, config, args):
         marker = "orquestra-portatil:" + state_dir(root).name + ":" + key
         flags = ["--base-branch", config["base_ref"]] if config["base_ref"] else []
         setup = "run" if config["setup_hooks"] else "skip"
+        memory = memory_instruction(path, root, config, include_global=True)
         launch = ["--agent", agent, *model_flags(config, agent, args.role),
-                  "--prompt", launch_prompt(args.task, args.role, scope, content)] if agent else []
+                  "--prompt", launch_prompt(args.task, args.role, scope, content, memory)] if agent else []
         record = {"role": args.role, "agent": agent, "target": args.target, "state": "reserved",
                   "selector": None, "repo_id": repo, "marker": marker, "scope": scope}
         history[key] = record
@@ -320,11 +427,13 @@ def resume_task(root, config, args):
         selector = record["selector"]
         agent = select_agent(config, args.agent, record["agent"], ("--worktree", selector))
         model = model_flags(config, agent, record["role"])
+        owner = repo_path(root, config, record["target"])
+        memory = memory_instruction(owner, root, config, include_global=True)
         record["state"] = "resuming"
         record["candidate"] = agent
         write_json(state, history)
         result = orca("agent", "launch", "--worktree", selector, "--agent", agent, *model,
-                      "--prompt", launch_prompt(args.task, record["role"], record["scope"], content))
+                      "--prompt", launch_prompt(args.task, record["role"], record["scope"], content, memory))
         record.update(agent=agent, state="active")
         del record["candidate"]
         write_json(state, history)
@@ -364,8 +473,12 @@ def initialize(root, args):
     config = validate(root, {"schema": 1, "layout": args.layout,
                             "targets": {"repo": "."} if args.layout == "repo" else overrides,
                             "providers": args.providers.split(","), "max_workers": args.max_workers,
-                            "base_ref": args.base_ref, "setup_hooks": args.setup_hooks, "models": {}})
+                            "base_ref": args.base_ref, "setup_hooks": args.setup_hooks, "models": {},
+                            "memory_dir": args.memory_dir})
     if args.apply:
+        if (root / CONFIG).exists():
+            raise KitError(f"Configuração existente. Preserve {CONFIG} e use localkit após revisá-la.")
+        prepare_memory(root, config, True)
         write_json(root / CONFIG, config, new=True)
     display(config)
 
@@ -421,7 +534,7 @@ def principal(root, config, args):
     prompt = ("Você é a sessão principal. Coordene o projeto neste diretório, preservando as regras "
               "e o SDD se houver. Use as especificações e tickets que já existem. "
               "Consulte .orquestra.json e a skill orquestra-portatil quando disponível. "
-              "Aguarde a tarefa ou o pedido de configuração.")
+              "Aguarde a tarefa ou o pedido de configuração." + memory_instruction(root, root, config))
     result = orca("agent", "launch", *selector, "--agent", agent, *flags, "--prompt", prompt)
     display({"abrir_principal_em": str(root), "agente": agent, "launch": result.get("launch", result)})
 
@@ -438,6 +551,10 @@ def parser():
     init.add_argument("--max-workers", type=int, default=2)
     init.add_argument("--base-ref")
     init.add_argument("--setup-hooks", action="store_true")
+    init.add_argument("--memory-dir", choices=MEMORY_DIRS, default="localkit")
+    local_memory = modes.add_parser("localkit", help="prepara a memória local ignorada pelo Git")
+    local_memory.add_argument("--target", help="repositório que mantém sua própria memória")
+    local_memory.add_argument("--apply", action="store_true")
     install = modes.add_parser("install-skill", help="instala a skill no projeto; simulação por padrão")
     install.add_argument("--providers", required=True)
     check = modes.add_parser("doctor", help="diagnóstico de plataforma, ferramentas e configuração")
@@ -471,7 +588,8 @@ def run(args):
     root = args.root.resolve()
     if os.name == "nt" and str(root).lower().startswith(("\\\\wsl.localhost\\", "\\\\wsl$\\")):
         raise KitError("Abra um terminal Orca no host WSL e use o caminho Linux do projeto.")
-    routes = {"init": initialize, "install-skill": install_skill, "doctor": doctor, "recover": recover_task}
+    routes = {"init": initialize, "install-skill": install_skill, "doctor": doctor,
+              "recover": recover_task, "localkit": initialize_memory}
     if args.mode in routes:
         routes[args.mode](root, args)
         return
