@@ -123,9 +123,11 @@ class KitTest(unittest.TestCase):
                 self.cli("resume", "tarefa-1", "--brief", str(brief), "--apply")
             self.cli("resume", "tarefa-1", "--brief", str(brief), "--previous-stopped", "--apply")
         launches = [call for call in self.agent_calls if call[:2] == ("agent", "launch")]
-        self.assertEqual(1, len(launches))
-        self.assertIn("id:repo::/checkout/tarefa-1", launches[0])
-        self.assertIn("codex", launches[0])
+        self.assertEqual([], launches)
+        terminals = [call for call in self.agent_calls if call[:2] == ("terminal", "create")]
+        self.assertEqual(2, len(terminals))
+        self.assertIn("id:repo::/checkout/tarefa-1", terminals[1])
+        self.assertTrue(terminals[1][terminals[1].index("--command") + 1].startswith("codex "))
 
     def test_instalacao_repetida_preserva_outra_versao(self):
         self.cli("install-skill", "--providers", "claude,codex,antigravity", "--apply")
@@ -343,13 +345,33 @@ class KitTest(unittest.TestCase):
         self.assertIn(str(prompt_file), command)
         self.assertIn("Alterar somente os arquivos envolvidos.", prompt_file.read_text(encoding="utf-8"))
 
-    def test_outros_agentes_seguem_por_agent_launch_com_as_regras_no_prompt(self):
+    def test_antigravity_segue_por_agent_launch_com_as_regras_no_prompt(self):
         with patch.object(kit, "orca", side_effect=self.fake_orca):
-            kit.open_session(self.project, {}, ("--worktree", "id:x"), "codex", [], "auditor",
+            kit.open_session(self.project, {}, ("--worktree", "id:x"), "antigravity", [], "auditor",
                              "auditor - proj", "t1", "Briefing.")
         launch = self.agent_calls[-1]
         self.assertEqual(("agent", "launch"), launch[:2])
         self.assertIn("você é o auditor", launch[-1])
+
+    def test_codex_e_gemini_abrem_em_terminal_no_mesmo_modo_com_as_regras_no_arquivo(self):
+        with patch.object(kit, "orca", side_effect=self.fake_orca):
+            kit.open_session(self.project, {}, ("--worktree", "id:x"), "codex", ["--model", "gpt-5", "--effort", "high"],
+                             "dev", "dev2 - proj", "t1", "Briefing codex.")
+            kit.open_session(self.project, {"permission_mode": "plan"}, ("--worktree", "id:y"), "gemini", [],
+                             "auditor", "auditor - proj", "t2", "Briefing gemini.")
+        codex, gemini = self.agent_calls[-2:]
+        self.assertEqual(("terminal", "create"), codex[:2])
+        self.assertEqual("dev2 - proj", codex[codex.index("--title") + 1])
+        command = codex[codex.index("--command") + 1]
+        self.assertTrue(command.startswith("codex -s workspace-write -a on-request -m gpt-5 "
+                                           "-c model_reasoning_effort=high "))
+        command = gemini[gemini.index("--command") + 1]
+        self.assertTrue(command.startswith('gemini --approval-mode plan -i "Leia o arquivo '))
+        files = {path.name: path.read_text(encoding="utf-8") for path in (self.state / "sessoes").glob("*.md")}
+        self.assertIn("você é um dev da orquestra", files["dev2-proj-t1.md"])
+        self.assertIn("você é o auditor", files["auditor-proj-t2.md"])
+        with self.assertRaisesRegex(kit.KitError, "não aceita esforço"):
+            kit.cli_model_flags("gemini", ["--model", "x", "--effort", "high"])
 
     def test_comando_recusa_o_que_o_shell_expandiria(self):
         with self.assertRaisesRegex(kit.KitError, "não suportado"):

@@ -583,34 +583,76 @@ def shell_argument(value):
     return f'"{value}"'
 
 
-def claude_command(config, name, role, flags, prompt_file):
-    """O comando que a aba do Orca roda. É o mesmo que se digita à mão numa
-    orquestra montada sem o kit: nome (-n), modo de permissão igual em todas as
-    sessões e regras do papel como prompt de sistema, que sobrevivem ao /clear."""
-    parts = ["claude", "-n", name, "--permission-mode", config.get("permission_mode", "auto"), *flags]
-    rules = RULES_DIR / f"regras-{role}.md"
-    if rules.is_file():
-        parts += ["--append-system-prompt-file", str(rules)]
-    parts.append(f"Leia o arquivo {prompt_file} e siga as instruções dele.")
+# O modo de permissão da configuração, traduzido para cada CLI. "auto" é o
+# mesmo nível nos três: edita e roda comandos no checkout sem pedir a cada passo.
+APPROVAL_FLAGS = {
+    "codex": {"auto": ["-s", "workspace-write", "-a", "on-request"],
+              "acceptEdits": ["-s", "workspace-write", "-a", "on-request"],
+              "default": ["-s", "workspace-write", "-a", "untrusted"],
+              "plan": ["-s", "read-only", "-a", "on-request"]},
+    "gemini": {"auto": ["--approval-mode", "auto_edit"], "acceptEdits": ["--approval-mode", "auto_edit"],
+               "default": ["--approval-mode", "default"], "plan": ["--approval-mode", "plan"]},
+}
+TERMINAL_AGENTS = ("claude", "codex", "gemini")
+
+
+def cli_model_flags(agent, flags):
+    """model_flags fala a língua do agent launch (--model, --effort); cada CLI tem a sua."""
+    options = dict(zip(flags[::2], flags[1::2]))
+    model, effort = options.get("--model"), options.get("--effort")
+    if agent == "claude":
+        return flags
+    result = ["-m", model] if model else []
+    if effort and agent == "codex":
+        result += ["-c", f"model_reasoning_effort={effort}"]
+    elif effort:
+        raise KitError(f"O {agent} não aceita esforço na linha de comando. Tire o effort de {agent} na configuração.")
+    return result
+
+
+def agent_command(config, agent, name, role, flags, prompt_file):
+    """O comando que a aba do Orca roda, o mesmo que se digita à mão numa
+    orquestra montada sem o kit.
+
+    Claude: nome (-n), modo de permissão e regras do papel como prompt de
+    sistema, que sobrevivem ao /clear. Codex e Gemini não têm nome de sessão
+    nem prompt de sistema por arquivo: o nome fica no título da aba e no
+    prompt, e as regras vão no arquivo lido na primeira mensagem."""
+    mode = config.get("permission_mode", "auto")
+    read = f"Leia o arquivo {prompt_file} e siga as instruções dele."
+    if agent == "claude":
+        parts = ["claude", "-n", name, "--permission-mode", mode, *flags]
+        rules = RULES_DIR / f"regras-{role}.md"
+        if rules.is_file():
+            parts += ["--append-system-prompt-file", str(rules)]
+        parts.append(read)
+    elif agent == "codex":
+        parts = ["codex", *APPROVAL_FLAGS["codex"][mode], *cli_model_flags(agent, flags), read]
+    else:
+        parts = ["gemini", *APPROVAL_FLAGS["gemini"][mode], *cli_model_flags(agent, flags), "-i", read]
     return " ".join(shell_argument(part) for part in parts)
+
+
+def claude_command(config, name, role, flags, prompt_file):
+    return agent_command(config, "claude", name, role, flags, prompt_file)
 
 
 def open_session(root, config, selector, agent, flags, role, name, task, prompt):
     """Abre a sessão de um posto ou da principal.
 
-    Claude Code abre numa aba de terminal com o comando completo, porque
-    `orca agent launch` não aceita nome, modo de permissão nem prompt de
-    sistema: sem eles a sessão nasce sem nome, no modo padrão (as mensagens
-    entre sessões ficam retidas) e com as regras só na primeira mensagem.
-    Os outros agentes seguem por `agent launch`, com as regras no prompt."""
-    if agent != "claude":
+    Claude Code, Codex e Gemini abrem numa aba de terminal com o comando
+    completo, porque `orca agent launch` não aceita nome, modo de permissão
+    nem prompt de sistema: sem eles a sessão nasce sem nome, no modo padrão
+    (as mensagens entre sessões ficam retidas) e com as regras só na primeira
+    mensagem. O Antigravity não tem CLI de terminal e segue por `agent launch`."""
+    if agent not in TERMINAL_AGENTS:
         return orca("agent", "launch", *selector, "--agent", agent, *flags, "--prompt", prompt + role_rules(role))
     folder = state_dir(root) / "sessoes"
     folder.mkdir(parents=True, exist_ok=True)
-    slug = re.sub(r"[^A-Za-z0-9_-]+", "-", name if task in name else f"{name}-{task}").strip("-")
+    slug = re.sub(r"[^A-Za-z0-9_]+", "-", name if task in name else f"{name}-{task}").strip("-")
     prompt_file = folder / f"{slug}.md"
-    prompt_file.write_text(prompt, encoding="utf-8", newline="\n")
-    command = claude_command(config, name, role, flags, prompt_file)
+    prompt_file.write_text(prompt if agent == "claude" else prompt + role_rules(role), encoding="utf-8", newline="\n")
+    command = agent_command(config, agent, name, role, flags, prompt_file)
     return orca("terminal", "create", *selector, "--title", name, "--command", command)
 
 
@@ -671,7 +713,7 @@ def create_task(root, config, args):
         name = f"{args.task} - {root.name}"
         prompt = launch_prompt(args.task, args.role, scope, content, memory, name)
         launch = ["--agent", agent, *model_flags(config, agent, args.role),
-                  "--prompt", prompt + role_rules(args.role)] if agent and agent != "claude" else []
+                  "--prompt", prompt + role_rules(args.role)] if agent and agent not in TERMINAL_AGENTS else []
         record = {"role": args.role, "agent": agent, "target": args.target, "state": "reserved",
                   "selector": None, "repo_id": repo, "marker": marker, "scope": scope}
         history[key] = record
@@ -684,7 +726,7 @@ def create_task(root, config, args):
         record.update(selector=f"id:{worktree['id']}", state="active")
         write_json(state, history)
         opened = result.get("launch")
-        if agent == "claude":
+        if agent in TERMINAL_AGENTS:
             opened = open_session(root, config, ("--worktree", record["selector"]), agent,
                                   model_flags(config, agent, args.role), args.role, name, args.task, prompt)
         display({**preview, "executado": True, **record, "launch": opened})
@@ -854,7 +896,7 @@ def parser():
     init.add_argument("--base-ref")
     init.add_argument("--setup-hooks", action="store_true")
     init.add_argument("--permission-mode", choices=PERMISSION_MODES, default="auto",
-                      help="modo de permissão do Claude Code, o mesmo em todas as sessões (padrão auto)")
+                      help="modo de permissão de todas as sessões, traduzido para Claude, Codex e Gemini (padrão auto)")
     init.add_argument("--posts", default=DEFAULT_POSTS,
                       help="postos fixos (padrão dev2,dev3,auditor); none = um worktree por tarefa")
     posts = modes.add_parser("postos", help="prepara e cadastra as pastas fixas no Orca")

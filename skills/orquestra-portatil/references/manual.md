@@ -98,7 +98,7 @@ O posto nasce da **base remota**, nunca do HEAD do checkout da principal. O kit 
 
 ### Como cada sessão abre
 
-Com o **Claude Code**, o kit abre uma aba de terminal no Orca (`orca terminal create`) com o título `<posto> - <projeto>` e roda nela o comando completo:
+O kit abre cada sessão numa aba de terminal do Orca (`orca terminal create`), com o título `<posto> - <projeto>`, e roda nela o comando completo do agente. Com o **Claude Code**:
 
 ```text
 claude -n "dev2 - meu-projeto" --permission-mode auto --append-system-prompt-file "<kit>/references/regras-dev.md" "Leia o arquivo <estado>/sessoes/dev2-meu-projeto.md e siga as instruções dele."
@@ -110,7 +110,25 @@ claude -n "dev2 - meu-projeto" --permission-mode auto --append-system-prompt-fil
 - O briefing da tarefa vai num arquivo na pasta de estado do kit (`status` mostra onde), lido na primeira mensagem.
 - Quando o Orca fecha e reabre, ele restaura a aba e retoma a mesma conversa.
 
-O kit não usa `orca agent launch` para o Claude porque esse comando não aceita nome, modo de permissão nem prompt de sistema. Com ele a sessão nascia sem nome e no modo padrão. **Codex, Antigravity e Gemini** continuam abrindo por `orca agent launch`, com o nome e as regras do papel no prompt de abertura.
+Com o **Codex** e o **Gemini CLI**, o comando é este:
+
+```text
+codex -s workspace-write -a on-request [-m <modelo>] [-c model_reasoning_effort=<esforço>] "Leia o arquivo <estado>/sessoes/dev2-meu-projeto.md e siga as instruções dele."
+gemini --approval-mode auto_edit [-m <modelo>] -i "Leia o arquivo <estado>/sessoes/dev2-meu-projeto.md e siga as instruções dele."
+```
+
+Eles não têm nome de sessão nem prompt de sistema por arquivo. Por isso o nome fica no título da aba e na abertura do prompt, e as regras do papel vão no arquivo lido na primeira mensagem. Depois de limpar a conversa, peça para a sessão ler o arquivo de novo.
+
+O modo de permissão da configuração vale para os três agentes:
+
+| `permission_mode` | Claude | Codex | Gemini |
+| --- | --- | --- | --- |
+| `auto` (padrão) | `--permission-mode auto` | `-s workspace-write -a on-request` | `--approval-mode auto_edit` |
+| `acceptEdits` | `--permission-mode acceptEdits` | `-s workspace-write -a on-request` | `--approval-mode auto_edit` |
+| `default` | `--permission-mode default` | `-s workspace-write -a untrusted` | `--approval-mode default` |
+| `plan` | `--permission-mode plan` | `-s read-only -a on-request` | `--approval-mode plan` |
+
+O kit não usa `orca agent launch` para esses três agentes, porque esse comando não aceita nome, modo de permissão nem prompt de sistema. Com ele a sessão nascia sem nome e no modo padrão. Só o **Antigravity**, que não tem CLI de terminal, continua abrindo por `orca agent launch`, com o nome e as regras no prompt de abertura. O Gemini não aceita esforço na linha de comando: deixe só o modelo para ele na configuração.
 
 Para achar uma sessão, procure primeiro pelo nome. Se não achar pelo nome, procure pelo ID.
 
@@ -119,7 +137,7 @@ Para achar uma sessão, procure primeiro pelo nome. Se não achar pelo nome, pro
 Sessões abertas por uma versão anterior do kit continuam sem nome e no modo padrão. Para corrigir, feche cada uma e reabra pelo kit, ou à mão, numa aba do Orca na pasta do posto:
 
 1. Na aba do posto, encerre a sessão com `/exit`. Anote antes o ID da conversa se quiser continuar a mesma (`claude -r <id>`).
-2. Reabra com o comando acima, trocando nome, papel e caminho das regras. Para continuar a conversa anterior, acrescente `-r <id>` logo depois de `claude`.
+2. Reabra com o comando do agente acima, trocando nome, papel e caminho das regras. Para continuar a conversa anterior: no Claude, acrescente `-r <id>` logo depois de `claude`; no Codex, use `codex resume <id>` com os mesmos `-s` e `-a`; no Gemini, use `gemini --resume latest` com o mesmo `--approval-mode`.
 3. Faça o mesmo com a principal, com `principal - <projeto>` e `regras-principal.md`.
 4. Confira na principal que todas aparecem pelo nome (`ListAgents`) e que uma mensagem de teste chega sem pedir aprovação.
 

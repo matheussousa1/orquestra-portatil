@@ -38,7 +38,7 @@ No macOS e no WSL, use `python3` no lugar de `py -3`. Cada comando sem `--apply`
 
 ## Requisitos
 
-Git, Python 3.10+ e Orca com `repo add --kind`, `worktree set`, `terminal create` e `agent launch`. O Claude Code abre numa aba de terminal com `claude -n <nome> --permission-mode auto --append-system-prompt-file <regras>`, e os outros agentes por `agent launch`. Cada agente precisa de instalação e autenticação no host em que executará. Em Windows e macOS, use o Orca nativo. Em WSL, use um **host WSL 2 registrado no Orca do Windows**. [Instalação do Orca](https://orca.dev/docs/install) · [Hosts WSL](https://orca.dev/docs/wsl-hosts)
+Git, Python 3.10+ e Orca com `repo add --kind`, `worktree set`, `terminal create` e `agent launch`. Claude Code, Codex e Gemini abrem numa aba de terminal com o comando completo (nome, modo de permissão e regras do papel). O Antigravity abre por `agent launch`. Cada agente precisa de instalação e autenticação no host em que executará. Em Windows e macOS, use o Orca nativo. Em WSL, use um **host WSL 2 registrado no Orca do Windows**. [Instalação do Orca](https://orca.dev/docs/install) · [Hosts WSL](https://orca.dev/docs/wsl-hosts)
 
 ## Como o kit guarda a continuidade
 
