@@ -19,6 +19,8 @@ Projetos/
 - A troca de fornecedor reaproveita a pasta e a branch, e abre outra conversa com uma passagem curta.
 - O kit aceita a documentação que já existe. A pasta `localkit/`, fora do Git, guarda notas curtas e passagens.
 
+Todas as sessões mostram a mesma barra de status (modelo, pasta, branch, contexto, custo e limites de 5 h e da semana) no Claude, no Codex e no Gemini: `barra --apply`, uma vez por máquina.
+
 Quantos devs quiser: `init --posts dev2,dev3,dev4,auditor` ou, depois, `postos --add dev5`. Funciona nos três layouts: repositório, monorepo e coleção (pasta global com vários Gits, em que cada posto recebe um worktree de cada Git). Para um projeto que prefere um worktree por tarefa, use `init --posts none`.
 
 ## Comece aqui
@@ -44,4 +46,4 @@ Git, Python 3.10+ e Orca com `repo add --kind`, `worktree set`, `terminal create
 
 O registro dos postos e das tarefas fica no host que as executa. O contexto e o histórico das conversas ficam nos fornecedores. O `localkit/` guarda as notas de trabalho no diretório do projeto. O manual explica como levar as notas a outra máquina pelos canais autorizados.
 
-Use a tag `v0.4.0` para reproduzir esta versão. O kit é distribuído sob a [licença MIT](LICENSE).
+Use a tag `v0.5.0` para reproduzir esta versão. O kit é distribuído sob a [licença MIT](LICENSE).

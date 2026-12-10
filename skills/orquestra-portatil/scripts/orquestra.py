@@ -15,7 +15,7 @@ import sys
 import tempfile
 
 
-VERSION = "0.4.0"
+VERSION = "0.5.0"
 MEMORY_DIRS = ("localkit", "local")
 MEMORY_FILE = "MEMORIA.md"
 CONFIG = ".orquestra.json"
@@ -656,6 +656,122 @@ def open_session(root, config, selector, agent, flags, role, name, task, prompt)
     return orca("terminal", "create", *selector, "--title", name, "--command", command)
 
 
+# A barra de status padrão da orquestra: modelo e esforço, pasta, branch,
+# contexto, custo e limites da janela de 5 h e da semana. Com ela se vê, em
+# qualquer agente, quanto falta para trocar de fornecedor.
+STATUSLINE_SCRIPT = Path(__file__).resolve().parent.parent / "assets" / "statusline.js"
+CODEX_STATUS_ITEMS = ["model-with-reasoning", "project-name", "git-branch", "context-used",
+                      "estimated-thread-cost", "five-hour-limit", "weekly-limit", "pull-request-number",
+                      "run-state"]
+GEMINI_FOOTER_ITEMS = ["model-name", "workspace", "git-branch", "context-used", "quota", "code-changes"]
+
+
+def agent_home(agent):
+    variable = {"claude": "CLAUDE_CONFIG_DIR", "codex": "CODEX_HOME"}.get(agent)
+    if variable and os.environ.get(variable):
+        return Path(os.environ[variable])
+    return Path.home() / f".{agent}"
+
+
+def read_settings(path):
+    if not path.is_file():
+        return {}
+    try:
+        data = json.loads(path.read_text(encoding="utf-8-sig") or "{}")
+    except json.JSONDecodeError as error:
+        raise KitError(f"JSON inválido em {path}: corrija antes de configurar a barra.") from error
+    if not isinstance(data, dict):
+        raise KitError(f"{path} não é um objeto JSON.")
+    return data
+
+
+def claude_bar(force):
+    home = agent_home("claude")
+    script = home / "orquestra-statusline.js"
+    settings_path = home / "settings.json"
+    settings = read_settings(settings_path)
+    wanted = {"type": "command", "command": f'node "{script.as_posix()}"'}
+    current = settings.get("statusLine")
+    if current and current != wanted and not force:
+        return {"agente": "claude", "arquivo": str(settings_path), "estado": "mantida",
+                "motivo": "já existe outra statusLine; use --force para trocar", "atual": current}
+
+    def apply():
+        script.parent.mkdir(parents=True, exist_ok=True)
+        script.write_text(STATUSLINE_SCRIPT.read_text(encoding="utf-8"), encoding="utf-8", newline="\n")
+        write_json(settings_path, {**settings, "statusLine": wanted})
+    return {"agente": "claude", "arquivo": str(settings_path), "script": str(script),
+            "estado": "igual" if current == wanted else "trocar", "statusLine": wanted, "aplicar": apply}
+
+
+def codex_bar(force):
+    """Edita só a chave tui.status_line do config.toml, linha a linha: o kit não
+    tem um escritor de TOML, e reescrever o arquivo perderia os comentários."""
+    path = agent_home("codex") / "config.toml"
+    lines = path.read_text(encoding="utf-8").splitlines() if path.is_file() else []
+    wanted = "status_line = [" + ", ".join(f'"{item}"' for item in CODEX_STATUS_ITEMS) + "]"
+    section = next((index for index, line in enumerate(lines) if line.strip() == "[tui]"), None)
+    end = len(lines)
+    if section is not None:
+        end = next((index for index in range(section + 1, len(lines)) if lines[index].lstrip().startswith("[")),
+                   len(lines))
+    existing = None if section is None else next(
+        (index for index in range(section + 1, end) if re.match(r"\s*status_line\s*=", lines[index])), None)
+    if existing is not None and lines[existing].strip() == wanted:
+        return {"agente": "codex", "arquivo": str(path), "estado": "igual", "tui.status_line": CODEX_STATUS_ITEMS}
+    if existing is not None and not force:
+        return {"agente": "codex", "arquivo": str(path), "estado": "mantida",
+                "motivo": "já existe tui.status_line; use --force para trocar", "atual": lines[existing].strip()}
+    if existing is not None and not lines[existing].rstrip().endswith("]"):
+        raise KitError(f"tui.status_line em {path} ocupa várias linhas. Troque à mão por: {wanted}")
+    if existing is not None:
+        lines[existing] = wanted
+    elif section is not None:
+        lines.insert(section + 1, wanted)
+    else:
+        lines += ([""] if lines else []) + ["[tui]", wanted]
+
+    def apply():
+        path.parent.mkdir(parents=True, exist_ok=True)
+        path.write_text("\n".join(lines) + "\n", encoding="utf-8", newline="\n")
+    return {"agente": "codex", "arquivo": str(path), "estado": "trocar", "tui.status_line": CODEX_STATUS_ITEMS,
+            "aplicar": apply}
+
+
+def gemini_bar(force):
+    path = agent_home("gemini") / "settings.json"
+    settings = read_settings(path)
+    ui = settings.get("ui", {})
+    footer = ui.get("footer", {})
+    if footer.get("items") == GEMINI_FOOTER_ITEMS and footer.get("hideContextPercentage") is False:
+        return {"agente": "gemini", "arquivo": str(path), "estado": "igual", "ui.footer.items": GEMINI_FOOTER_ITEMS}
+    if footer.get("items") and not force:
+        return {"agente": "gemini", "arquivo": str(path), "estado": "mantida",
+                "motivo": "já existe ui.footer.items; use --force para trocar", "atual": footer["items"]}
+    updated = {**settings, "ui": {**ui, "footer": {**footer, "items": GEMINI_FOOTER_ITEMS,
+                                                    "hideContextPercentage": False}}}
+    return {"agente": "gemini", "arquivo": str(path), "estado": "trocar", "ui.footer.items": GEMINI_FOOTER_ITEMS,
+            "aplicar": lambda: write_json(path, updated)}
+
+
+def status_bars(root, args):
+    """Configura a barra de status de cada agente no usuário deste host. Mexe
+    só na chave da barra e preserva o resto de cada arquivo."""
+    chosen = args.agents.split(",") if args.agents else ["claude", "codex", "gemini"]
+    builders = {"claude": claude_bar, "codex": codex_bar, "gemini": gemini_bar}
+    unknown = [agent for agent in chosen if agent not in builders]
+    if unknown:
+        raise KitError("A barra existe para claude, codex e gemini. Desconhecido: " + ", ".join(unknown))
+    plans = [builders[agent](args.force) for agent in chosen]
+    for plan in plans:
+        apply = plan.pop("aplicar", None)
+        if apply and args.apply:
+            apply()
+            plan["estado"] = "aplicada"
+    display({"barras": plans, "executado": args.apply,
+             "depois": "Reabra as sessões para a barra nova aparecer."})
+
+
 def read_brief(path):
     data = path.read_text(encoding="utf-8-sig").strip()
     if not data or len(data) > 6000:
@@ -929,6 +1045,10 @@ def parser():
         command.add_argument("--agent", choices=AGENTS)
     for command in (init, install, main, start, resume):
         command.add_argument("--apply", action="store_true")
+    bars = modes.add_parser("barra", help="configura a barra de status do Claude, do Codex e do Gemini")
+    bars.add_argument("--agents", help="lista separada por vírgula; padrão claude,codex,gemini")
+    bars.add_argument("--force", action="store_true", help="troca uma barra que já existe")
+    bars.add_argument("--apply", action="store_true")
     modes.add_parser("status", help="exibe as reservas e a pasta de estado local")
     complete = modes.add_parser("complete", help="libera uma vaga, preservando o worktree")
     complete.add_argument("task")
@@ -944,7 +1064,7 @@ def run(args):
     if os.name == "nt" and str(root).lower().startswith(("\\\\wsl.localhost\\", "\\\\wsl$\\")):
         raise KitError("Abra um terminal Orca no host WSL e use o caminho Linux do projeto.")
     routes = {"init": initialize, "install-skill": install_skill, "doctor": doctor,
-              "recover": recover_task, "localkit": initialize_memory}
+              "recover": recover_task, "localkit": initialize_memory, "barra": status_bars}
     if args.mode in routes:
         routes[args.mode](root, args)
         return

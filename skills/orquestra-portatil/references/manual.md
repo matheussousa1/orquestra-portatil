@@ -149,6 +149,27 @@ Em um repositório, ficam as pastas irmãs `projeto-dev2/`, `projeto-dev3/` e `p
 
 Atribua a tarefa com `start tarefa-123 --target backend --post dev2 --brief briefing.md --apply`. O kit cria a branch no checkout fixo. Um posto ocupado, uma branch já existente ou alterações locais impedem a próxima atribuição. Use `complete` após verificar a entrega. Para auditor use `--post auditor --role auditor`.
 
+### Barra de status padrão
+
+A orquestra troca de fornecedor quando acaba a janela de uso: com o Claude esgotado, o trabalho segue no Codex, e depois no Gemini. Por isso todas as sessões mostram, embaixo do campo de digitação, a mesma barra: modelo e esforço, pasta, branch, contexto, custo e limite da janela de 5 h e da semana.
+
+```console
+python3 ../orquestra-portatil/skills/orquestra-portatil/scripts/orquestra.py barra
+python3 ../orquestra-portatil/skills/orquestra-portatil/scripts/orquestra.py barra --apply
+```
+
+| Agente | O que o kit grava | Mostra |
+| --- | --- | --- |
+| Claude Code | copia `assets/statusline.js` para `~/.claude/orquestra-statusline.js` e grava `statusLine` no `~/.claude/settings.json` | `Opus ·high │ 📁 projeto ⎇ branch │ ctx ██░░ 16% │ 💰 $1.20 │ 5h 40% ⟳2h10m │ 7d 12% ⟳4d │ #221 │ ⏱ 48m` |
+| Codex | `tui.status_line` no `~/.codex/config.toml` | modelo com esforço, projeto, branch, contexto, custo estimado, limite de 5 h, limite semanal, PR e estado |
+| Gemini CLI | `ui.footer.items` no `~/.gemini/settings.json` | modelo, pasta, branch, contexto, cota do dia e linhas alteradas |
+
+- O comando mexe só na chave da barra e preserva o resto de cada arquivo, inclusive os comentários do `config.toml`.
+- Uma barra que já existe é mantida, e a prévia mostra qual é. Para trocar, use `--force`. Para um agente só, use `--agents codex`.
+- O Claude precisa de Node.js no host. O Codex e o Gemini não rodam script: eles têm uma lista fixa de itens, e o kit escolhe os equivalentes.
+- A configuração é do usuário do host, não do projeto. Rode uma vez em cada máquina (no WSL, dentro do WSL) e reabra as sessões.
+- Os itens do Codex foram conferidos no Codex 0.172 e os do Gemini no Gemini CLI 0.41. Numa versão que não conheça um item, ele é ignorado.
+
 ## 6. Abra a principal e execute uma tarefa
 
 Use `principal` para abrir a coordenadora na raiz global. Se ela já estiver aberta, use aquela sessão. No chat da principal, você também pode escrever:

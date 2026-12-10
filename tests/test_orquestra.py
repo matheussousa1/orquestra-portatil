@@ -6,6 +6,11 @@ import subprocess
 import tempfile
 import unittest
 from unittest.mock import patch
+import json
+
+
+def json_load(path):
+    return json.loads(path.read_text(encoding="utf-8"))
 
 
 MODULE = Path(__file__).resolve().parents[1] / "skills" / "orquestra-portatil" / "scripts" / "orquestra.py"
@@ -379,6 +384,53 @@ class KitTest(unittest.TestCase):
         command = kit.claude_command({"permission_mode": "plan"}, "dev2 - proj", "dev",
                                      ["--model", "opus"], self.folder / "p.md")
         self.assertIn("--permission-mode plan --model opus", command)
+
+
+    def homes(self):
+        homes = {agent: self.folder / f"home-{agent}" for agent in ("claude", "codex", "gemini")}
+        return patch.object(kit, "agent_home", side_effect=lambda agent: homes[agent]), homes
+
+    def test_barra_configura_os_tres_agentes_e_preserva_o_resto(self):
+        patcher, homes = self.homes()
+        homes["claude"].mkdir()
+        (homes["claude"] / "settings.json").write_text('{"model": "opus"}', encoding="utf-8")
+        homes["codex"].mkdir()
+        (homes["codex"] / "config.toml").write_text('# meu comentário\nmodel = "gpt"\n\n[tui]\ntheme = "dark"\n\n'
+                                                     '[projects.x]\ntrust_level = "trusted"\n', encoding="utf-8")
+        with patcher:
+            self.cli("barra")
+            self.assertFalse((homes["claude"] / "orquestra-statusline.js").exists())
+            self.cli("barra", "--apply")
+        claude = json_load(homes["claude"] / "settings.json")
+        self.assertEqual("opus", claude["model"])
+        self.assertIn("orquestra-statusline.js", claude["statusLine"]["command"])
+        self.assertIn("rate_limits", (homes["claude"] / "orquestra-statusline.js").read_text(encoding="utf-8"))
+        codex = (homes["codex"] / "config.toml").read_text(encoding="utf-8")
+        self.assertIn("# meu comentário", codex)
+        self.assertIn('[tui]\nstatus_line = ["model-with-reasoning"', codex)
+        self.assertIn('"five-hour-limit", "weekly-limit"', codex)
+        self.assertIn('theme = "dark"', codex)
+        self.assertLess(codex.index("status_line"), codex.index("[projects.x]"))
+        gemini = json_load(homes["gemini"] / "settings.json")
+        self.assertEqual(kit.GEMINI_FOOTER_ITEMS, gemini["ui"]["footer"]["items"])
+        self.assertFalse(gemini["ui"]["footer"]["hideContextPercentage"])
+
+    def test_barra_nao_troca_a_existente_sem_force(self):
+        patcher, homes = self.homes()
+        homes["claude"].mkdir()
+        mine = {"statusLine": {"type": "command", "command": "node minha.js"}}
+        (homes["claude"] / "settings.json").write_text(kit.json.dumps(mine), encoding="utf-8")
+        homes["codex"].mkdir()
+        (homes["codex"] / "config.toml").write_text('[tui]\nstatus_line = ["model"]\n', encoding="utf-8")
+        with patcher:
+            self.cli("barra", "--apply")
+            self.assertEqual(mine, json_load(homes["claude"] / "settings.json"))
+            self.assertIn('status_line = ["model"]', (homes["codex"] / "config.toml").read_text(encoding="utf-8"))
+            self.cli("barra", "--apply", "--force", "--agents", "claude,codex")
+        self.assertIn("orquestra-statusline.js", json_load(homes["claude"] / "settings.json")["statusLine"]["command"])
+        codex = (homes["codex"] / "config.toml").read_text(encoding="utf-8")
+        self.assertEqual(1, codex.count("status_line"))
+        self.assertIn("model-with-reasoning", codex)
 
 
 if __name__ == "__main__":
