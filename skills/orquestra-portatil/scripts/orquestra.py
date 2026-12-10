@@ -15,7 +15,7 @@ import sys
 import tempfile
 
 
-VERSION = "0.3.0"
+VERSION = "0.4.0"
 MEMORY_DIRS = ("localkit", "local")
 MEMORY_FILE = "MEMORIA.md"
 CONFIG = ".orquestra.json"
@@ -23,6 +23,8 @@ AGENTS = ("claude", "codex", "antigravity", "gemini")
 DEFAULT_POSTS = "dev2,dev3,auditor"
 RULES_DIR = Path(__file__).resolve().parent.parent / "references"
 IDENTIFIER = re.compile(r"[A-Za-z0-9][A-Za-z0-9_-]{0,63}\Z")
+PERMISSION_MODES = ("auto", "default", "acceptEdits", "plan")
+PLAIN_ARGUMENT = re.compile(r"[A-Za-z0-9_./:=-]+\Z")
 
 
 MEMORY_TEMPLATE = """# Memória local do projeto
@@ -145,6 +147,8 @@ def validate(root, config):
         if not re.fullmatch(r"(?:dev[1-9][0-9]*|auditor(?:[1-9][0-9]*)?)", post):
             raise KitError(f"Posto inválido: {post}. Use dev2, dev3 ou auditor.")
     memory_dir(config)
+    if config.get("permission_mode", "auto") not in PERMISSION_MODES:
+        raise KitError("permission_mode deve ser um de: " + ", ".join(PERMISSION_MODES))
     if type(config["max_workers"]) is not int or config["max_workers"] < 1:
         raise KitError("O limite de devs precisa ser um inteiro positivo.")
     if not isinstance(config["setup_hooks"], bool) or not isinstance(config["models"], dict):
@@ -536,9 +540,9 @@ def start_at_post(root, config, args, content):
             memory = fixed_memory_context(path, repo, root, config)
             record.update(state="resuming", candidate=agent, agent=None)
             write_json(state, history)
-            result = orca("agent", "launch", "--worktree", selector, "--agent", agent, *model,
-                          "--prompt", launch_prompt(args.task, args.role, scope, content, memory,
-                                                    session_name(post, root, config, args.target)))
+            name = session_name(post, root, config, args.target)
+            result = open_session(root, config, ("--worktree", selector), agent, model, args.role, name,
+                                  args.task, launch_prompt(args.task, args.role, scope, content, memory, name))
             record.update(agent=agent, state="active")
             del record["candidate"]
             write_json(state, history)
@@ -554,8 +558,8 @@ def display(value):
 
 
 def role_rules(role):
-    """Regras do posto, lidas da skill e passadas no prompt: o checkout do posto
-    não tem a skill instalada, e uma regra que a sessão não recebe não vale."""
+    """Regras do posto, lidas da skill: o checkout do posto não tem a skill
+    instalada, e uma regra que a sessão não recebe não vale."""
     path = RULES_DIR / f"regras-{role}.md"
     return "\n\n" + path.read_text(encoding="utf-8") if path.is_file() else ""
 
@@ -566,7 +570,48 @@ def launch_prompt(task, role, scope, content, memory="", name=""):
             f"Escopo de edição relativo ao checkout: {scope}. "
             "Leia as instruções deste repositório e as referências ligadas à tarefa. "
             "Entregue resumo, testes, impedimentos e próxima ação. Siga as regras locais de publicação."
-            + memory + role_rules(role) + "\n\n" + content)
+            + memory + "\n\n" + content)
+
+
+def shell_argument(value):
+    """Aspas duplas valem no PowerShell, no cmd e no bash. O que esses shells
+    expandem dentro delas ($, crase, %, aspas) é recusado, não escapado."""
+    if PLAIN_ARGUMENT.fullmatch(value):
+        return value
+    if any(char in value for char in '"$`%\n'):
+        raise KitError(f"Caractere não suportado no comando da sessão: {value}")
+    return f'"{value}"'
+
+
+def claude_command(config, name, role, flags, prompt_file):
+    """O comando que a aba do Orca roda. É o mesmo que se digita à mão numa
+    orquestra montada sem o kit: nome (-n), modo de permissão igual em todas as
+    sessões e regras do papel como prompt de sistema, que sobrevivem ao /clear."""
+    parts = ["claude", "-n", name, "--permission-mode", config.get("permission_mode", "auto"), *flags]
+    rules = RULES_DIR / f"regras-{role}.md"
+    if rules.is_file():
+        parts += ["--append-system-prompt-file", str(rules)]
+    parts.append(f"Leia o arquivo {prompt_file} e siga as instruções dele.")
+    return " ".join(shell_argument(part) for part in parts)
+
+
+def open_session(root, config, selector, agent, flags, role, name, task, prompt):
+    """Abre a sessão de um posto ou da principal.
+
+    Claude Code abre numa aba de terminal com o comando completo, porque
+    `orca agent launch` não aceita nome, modo de permissão nem prompt de
+    sistema: sem eles a sessão nasce sem nome, no modo padrão (as mensagens
+    entre sessões ficam retidas) e com as regras só na primeira mensagem.
+    Os outros agentes seguem por `agent launch`, com as regras no prompt."""
+    if agent != "claude":
+        return orca("agent", "launch", *selector, "--agent", agent, *flags, "--prompt", prompt + role_rules(role))
+    folder = state_dir(root) / "sessoes"
+    folder.mkdir(parents=True, exist_ok=True)
+    slug = re.sub(r"[^A-Za-z0-9_-]+", "-", name if task in name else f"{name}-{task}").strip("-")
+    prompt_file = folder / f"{slug}.md"
+    prompt_file.write_text(prompt, encoding="utf-8", newline="\n")
+    command = claude_command(config, name, role, flags, prompt_file)
+    return orca("terminal", "create", *selector, "--title", name, "--command", command)
 
 
 def read_brief(path):
@@ -623,8 +668,10 @@ def create_task(root, config, args):
         flags = ["--base-branch", config["base_ref"]] if config["base_ref"] else []
         setup = "run" if config["setup_hooks"] else "skip"
         memory = memory_instruction(path, root, config, include_global=True)
+        name = f"{args.task} - {root.name}"
+        prompt = launch_prompt(args.task, args.role, scope, content, memory, name)
         launch = ["--agent", agent, *model_flags(config, agent, args.role),
-                  "--prompt", launch_prompt(args.task, args.role, scope, content, memory)] if agent else []
+                  "--prompt", prompt + role_rules(args.role)] if agent and agent != "claude" else []
         record = {"role": args.role, "agent": agent, "target": args.target, "state": "reserved",
                   "selector": None, "repo_id": repo, "marker": marker, "scope": scope}
         history[key] = record
@@ -636,7 +683,11 @@ def create_task(root, config, args):
             raise KitError("O Orca não devolveu o worktree. Preserve a reserva e use recuperar.")
         record.update(selector=f"id:{worktree['id']}", state="active")
         write_json(state, history)
-        display({**preview, "executado": True, **record, "launch": result.get("launch")})
+        opened = result.get("launch")
+        if agent == "claude":
+            opened = open_session(root, config, ("--worktree", record["selector"]), agent,
+                                  model_flags(config, agent, args.role), args.role, name, args.task, prompt)
+        display({**preview, "executado": True, **record, "launch": opened})
 
 
 def resume_task(root, config, args):
@@ -669,12 +720,14 @@ def resume_task(root, config, args):
             memory = fixed_memory_context(checkout, owner, root, config)
         else:
             memory = memory_instruction(owner, root, config, include_global=True)
-        name = session_name(record["post"], root, config, record["target"]) if record.get("post") else ""
+        name = (session_name(record["post"], root, config, record["target"]) if record.get("post")
+                else f"{args.task} - {root.name}")
         record["state"] = "resuming"
         record["candidate"] = agent
         write_json(state, history)
-        result = orca("agent", "launch", "--worktree", selector, "--agent", agent, *model,
-                      "--prompt", launch_prompt(args.task, record["role"], record["scope"], content, memory, name))
+        result = open_session(root, config, ("--worktree", selector), agent, model, record["role"], name,
+                              args.task, launch_prompt(args.task, record["role"], record["scope"], content,
+                                                       memory, name))
         record.update(agent=agent, state="active")
         del record["candidate"]
         write_json(state, history)
@@ -717,6 +770,7 @@ def initialize(root, args):
                             "targets": {"repo": "."} if args.layout == "repo" else overrides,
                             "providers": args.providers.split(","), "max_workers": limit,
                             "base_ref": args.base_ref, "setup_hooks": args.setup_hooks, "models": {},
+                            "permission_mode": args.permission_mode,
                             "memory_dir": args.memory_dir, "posts": posts})
     if args.apply:
         if (root / CONFIG).exists():
@@ -774,15 +828,15 @@ def principal(root, config, args):
         raise KitError("Já existe uma sessão ativa nesta pasta. Reuse a principal aberta.")
     agent = select_agent(config, args.agent, selector=selector)
     flags = model_flags(config, agent, "principal")
-    prompt = (f"Seu nome nesta orquestra é `{session_name('principal', root)}`. "
+    name = session_name("principal", root)
+    prompt = (f"Seu nome nesta orquestra é `{name}`. "
               "Você é a sessão principal. Coordene o projeto neste diretório, preservando as regras "
               "e o SDD se houver. Use as especificações e tickets que já existem. "
               "Consulte .orquestra.json e a skill orquestra-portatil quando disponível. "
-              "Aguarde a tarefa ou o pedido de configuração." + memory_instruction(root, root, config)
-              + role_rules("principal"))
+              "Aguarde a tarefa ou o pedido de configuração." + memory_instruction(root, root, config))
     if args.brief:
         prompt += "\n\n" + read_brief(args.brief)
-    result = orca("agent", "launch", *selector, "--agent", agent, *flags, "--prompt", prompt)
+    result = open_session(root, config, selector, agent, flags, "principal", name, "principal", prompt)
     display({"abrir_principal_em": str(root), "agente": agent, "launch": result.get("launch", result)})
 
 
@@ -799,6 +853,8 @@ def parser():
                       help="limite de devs no modo worktree por tarefa (padrão 2); com postos, o limite é o número de postos dev")
     init.add_argument("--base-ref")
     init.add_argument("--setup-hooks", action="store_true")
+    init.add_argument("--permission-mode", choices=PERMISSION_MODES, default="auto",
+                      help="modo de permissão do Claude Code, o mesmo em todas as sessões (padrão auto)")
     init.add_argument("--posts", default=DEFAULT_POSTS,
                       help="postos fixos (padrão dev2,dev3,auditor); none = um worktree por tarefa")
     posts = modes.add_parser("postos", help="prepara e cadastra as pastas fixas no Orca")

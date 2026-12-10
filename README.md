@@ -14,7 +14,7 @@ Projetos/
 
 - Os postos são worktrees Git **irmãos** do projeto, nunca uma pasta `.worktree/` dentro dele. Nascem da base remota (`origin/<base>`), nunca do HEAD da principal.
 - A pasta do posto é reaproveitada. Cada tarefa recebe uma branch nova nela.
-- Cada sessão abre com o nome `<posto> - <projeto>` e com as regras do seu papel: [principal](skills/orquestra-portatil/references/regras-principal.md), [dev](skills/orquestra-portatil/references/regras-dev.md) e [auditor](skills/orquestra-portatil/references/regras-auditor.md).
+- Cada sessão abre com o nome `<posto> - <projeto>`, no mesmo modo de permissão das outras, e com as regras do seu papel: [principal](skills/orquestra-portatil/references/regras-principal.md), [dev](skills/orquestra-portatil/references/regras-dev.md) e [auditor](skills/orquestra-portatil/references/regras-auditor.md).
 - A principal distribui, só com o OK da pessoa, e é a única que roda a verificação completa, faz push e abre PR, uma de cada vez.
 - A troca de fornecedor reaproveita a pasta e a branch, e abre outra conversa com uma passagem curta.
 - O kit aceita a documentação que já existe. A pasta `localkit/`, fora do Git, guarda notas curtas e passagens.
@@ -38,10 +38,10 @@ No macOS e no WSL, use `python3` no lugar de `py -3`. Cada comando sem `--apply`
 
 ## Requisitos
 
-Git, Python 3.10+ e Orca com `repo add --kind`, `worktree set` e `agent launch`. Cada agente precisa de instalação e autenticação no host em que executará. Em Windows e macOS, use o Orca nativo. Em WSL, use um **host WSL 2 registrado no Orca do Windows**. [Instalação do Orca](https://orca.dev/docs/install) · [Hosts WSL](https://orca.dev/docs/wsl-hosts)
+Git, Python 3.10+ e Orca com `repo add --kind`, `worktree set`, `terminal create` e `agent launch`. O Claude Code abre numa aba de terminal com `claude -n <nome> --permission-mode auto --append-system-prompt-file <regras>`, e os outros agentes por `agent launch`. Cada agente precisa de instalação e autenticação no host em que executará. Em Windows e macOS, use o Orca nativo. Em WSL, use um **host WSL 2 registrado no Orca do Windows**. [Instalação do Orca](https://orca.dev/docs/install) · [Hosts WSL](https://orca.dev/docs/wsl-hosts)
 
 ## Como o kit guarda a continuidade
 
 O registro dos postos e das tarefas fica no host que as executa. O contexto e o histórico das conversas ficam nos fornecedores. O `localkit/` guarda as notas de trabalho no diretório do projeto. O manual explica como levar as notas a outra máquina pelos canais autorizados.
 
-Use a tag `v0.3.0` para reproduzir esta versão. O kit é distribuído sob a [licença MIT](LICENSE).
+Use a tag `v0.4.0` para reproduzir esta versão. O kit é distribuído sob a [licença MIT](LICENSE).

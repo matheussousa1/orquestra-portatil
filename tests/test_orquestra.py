@@ -57,7 +57,13 @@ class KitTest(unittest.TestCase):
             return {"worktree": {"id": f"repo::/checkout/{name}"}, "launch": {"ok": True}}
         if args[:2] == ("agent", "launch"):
             return {"outcome": {"kind": "terminal"}}
+        if args[:2] == ("terminal", "create"):
+            return {"terminal": {"handle": "term_teste"}}
         raise AssertionError(args)
+
+    def session_prompt(self):
+        """O Claude recebe o briefing por arquivo, lido na primeira mensagem."""
+        return next((self.state / "sessoes").glob("*.md")).read_text(encoding="utf-8")
 
     def start(self, number, name="repo", *other):
         brief = self.folder / "brief.md"
@@ -75,7 +81,7 @@ class KitTest(unittest.TestCase):
             self.start(1, "front")
         call = next(args for args in self.agent_calls if args[:2] == ("worktree", "create"))
         self.assertIn("--no-parent", call)
-        self.assertIn("Escopo de edição relativo ao checkout: frontend.", call[-1])
+        self.assertIn("Escopo de edição relativo ao checkout: frontend.", self.session_prompt())
 
     def test_colecao_com_raizes_git_separadas(self):
         self.git_init(self.project / "frontend" / "web")
@@ -175,7 +181,7 @@ class KitTest(unittest.TestCase):
         self.assertTrue(backend_note.is_file())
         with patch.object(kit, "orca", side_effect=self.fake_orca):
             self.start(1, "api")
-        prompt = next(args[-1] for args in self.agent_calls if args[:2] == ("worktree", "create"))
+        prompt = self.session_prompt()
         self.assertIn(str(global_note), prompt)
         self.assertIn(str(backend_note), prompt)
         self.assertNotIn("texto privado de exemplo", prompt)
@@ -289,8 +295,8 @@ class KitTest(unittest.TestCase):
         self.assertEqual(f"dev2 - {self.project.name}", name)
         prompt = kit.launch_prompt("tarefa-1", "dev", ".", "Briefing.", name=name)
         self.assertIn(f"`dev2 - {self.project.name}`", prompt)
-        self.assertIn("você é um dev da orquestra", prompt)
-        self.assertIn("você é o auditor", kit.launch_prompt("t", "auditor", ".", "b"))
+        self.assertIn("você é um dev da orquestra", kit.role_rules("dev"))
+        self.assertIn("você é o auditor", kit.role_rules("auditor"))
         self.assertIn("principal da orquestra", kit.role_rules("principal"))
         colecao = kit.session_name("dev3", self.project, {"layout": "colecao"}, "api")
         self.assertEqual(f"dev3 - {self.project.name} · api", colecao)
@@ -317,6 +323,40 @@ class KitTest(unittest.TestCase):
         self.assertEqual(5, updated["max_workers"])
         with self.assertRaisesRegex(kit.KitError, "Posto inválido"):
             kit.add_posts(self.project, updated, "devX", False)
+
+    def test_claude_abre_em_terminal_com_nome_modo_e_regras(self):
+        self.git_init(self.project)
+        self.init("repo")
+        with patch.object(kit, "orca", side_effect=self.fake_orca):
+            self.start(1)
+        self.assertFalse(any(call[:2] == ("agent", "launch") for call in self.agent_calls))
+        created = next(call for call in self.agent_calls if call[:2] == ("worktree", "create"))
+        self.assertNotIn("--agent", created)
+        terminal = next(call for call in self.agent_calls if call[:2] == ("terminal", "create"))
+        name = f"tarefa-1 - {self.project.name}"
+        self.assertEqual(name, terminal[terminal.index("--title") + 1])
+        self.assertIn("id:repo::/checkout/tarefa-1", terminal)
+        command = terminal[terminal.index("--command") + 1]
+        self.assertTrue(command.startswith(f'claude -n "{name}" --permission-mode auto '))
+        self.assertIn("regras-dev.md", command)
+        prompt_file = next((self.state / "sessoes").glob("*.md"))
+        self.assertIn(str(prompt_file), command)
+        self.assertIn("Alterar somente os arquivos envolvidos.", prompt_file.read_text(encoding="utf-8"))
+
+    def test_outros_agentes_seguem_por_agent_launch_com_as_regras_no_prompt(self):
+        with patch.object(kit, "orca", side_effect=self.fake_orca):
+            kit.open_session(self.project, {}, ("--worktree", "id:x"), "codex", [], "auditor",
+                             "auditor - proj", "t1", "Briefing.")
+        launch = self.agent_calls[-1]
+        self.assertEqual(("agent", "launch"), launch[:2])
+        self.assertIn("você é o auditor", launch[-1])
+
+    def test_comando_recusa_o_que_o_shell_expandiria(self):
+        with self.assertRaisesRegex(kit.KitError, "não suportado"):
+            kit.claude_command({}, "dev2 - $proj", "dev", [], self.folder / "p.md")
+        command = kit.claude_command({"permission_mode": "plan"}, "dev2 - proj", "dev",
+                                     ["--model", "opus"], self.folder / "p.md")
+        self.assertIn("--permission-mode plan --model opus", command)
 
 
 if __name__ == "__main__":

@@ -96,7 +96,32 @@ O posto nasce da **base remota**, nunca do HEAD do checkout da principal. O kit 
 | dev3 | `dev3 - <projeto>` | Tarefas leves: documentação, log, ajuste apontado numa revisão. [Regras](regras-dev.md) |
 | auditor | `auditor - <projeto>` | Uma auditoria por vez, só quando pedida. [Regras](regras-auditor.md) |
 
-O kit passa o nome e as regras do papel no prompt de abertura de cada sessão, porque o checkout do posto não tem a skill instalada. Para achar uma sessão, procure primeiro pelo nome. Se não achar pelo nome, procure pelo ID. Abra todas no mesmo modo de permissão: com modos diferentes, as mensagens entre elas ficam retidas.
+### Como cada sessão abre
+
+Com o **Claude Code**, o kit abre uma aba de terminal no Orca (`orca terminal create`) com o título `<posto> - <projeto>` e roda nela o comando completo:
+
+```text
+claude -n "dev2 - meu-projeto" --permission-mode auto --append-system-prompt-file "<kit>/references/regras-dev.md" "Leia o arquivo <estado>/sessoes/dev2-meu-projeto.md e siga as instruções dele."
+```
+
+- `-n` dá o nome da sessão. É por ele que a principal acha o posto (`SendMessage`, `ListAgents`).
+- `--permission-mode` é o mesmo em todas as sessões (padrão `auto`; mude com `init --permission-mode`). Com modos diferentes, as mensagens entre as sessões ficam retidas esperando aprovação.
+- As regras do papel entram como prompt de sistema. Elas valem também depois de um `/clear`, o que não acontece quando vão só na primeira mensagem.
+- O briefing da tarefa vai num arquivo na pasta de estado do kit (`status` mostra onde), lido na primeira mensagem.
+- Quando o Orca fecha e reabre, ele restaura a aba e retoma a mesma conversa.
+
+O kit não usa `orca agent launch` para o Claude porque esse comando não aceita nome, modo de permissão nem prompt de sistema. Com ele a sessão nascia sem nome e no modo padrão. **Codex, Antigravity e Gemini** continuam abrindo por `orca agent launch`, com o nome e as regras do papel no prompt de abertura.
+
+Para achar uma sessão, procure primeiro pelo nome. Se não achar pelo nome, procure pelo ID.
+
+### Atualizar uma orquestra que já está aberta
+
+Sessões abertas por uma versão anterior do kit continuam sem nome e no modo padrão. Para corrigir, feche cada uma e reabra pelo kit, ou à mão, numa aba do Orca na pasta do posto:
+
+1. Na aba do posto, encerre a sessão com `/exit`. Anote antes o ID da conversa se quiser continuar a mesma (`claude -r <id>`).
+2. Reabra com o comando acima, trocando nome, papel e caminho das regras. Para continuar a conversa anterior, acrescente `-r <id>` logo depois de `claude`.
+3. Faça o mesmo com a principal, com `principal - <projeto>` e `regras-principal.md`.
+4. Confira na principal que todas aparecem pelo nome (`ListAgents`) e que uma mensagem de teste chega sem pedir aprovação.
 
 Cada posto instala as próprias dependências (`npm ci`, `composer install`). Nunca crie link para o `node_modules` ou o `vendor` de outra pasta: um `git worktree remove` segue o link e apaga as dependências da principal.
 
@@ -121,7 +146,7 @@ python3 ../orquestra-portatil/skills/orquestra-portatil/scripts/orquestra.py sta
 
 Depois da prévia, repita com `--apply`. Se quiser selecionar um agente permitido, informe `--agent codex`. Para uma revisão isolada, use outra chave de trabalho e `--role auditor` com a referência Git desejada no projeto. Para trabalhar com dez devs, configure `--max-workers 10` e encaminhe tarefas independentes. O limite considera reservas do kit nesse projeto e host. Sessões abertas diretamente no Orca ficam fora dessa contagem. A principal acompanha a fila, abre trabalhos que caibam no limite e adia os que disputam o mesmo código ou ambiente.
 
-Worktrees isolam checkouts Git. Quando a tarefa levanta o sistema ou grava dados, use portas, bancos, volumes ou containers separados por checkout conforme as regras locais. Configure os agentes no Orca com permissões adequadas ao ambiente. [Worktrees no Orca](https://orca.dev/docs/model/worktrees) · [Permissões dos agentes no Orca](https://orca.dev/docs/agents/supported)
+Worktrees isolam checkouts Git. Quando a tarefa levanta o sistema ou grava dados, use portas, bancos, volumes ou containers separados por checkout conforme as regras locais. Para o Claude Code, o modo de permissão vem da configuração (`permission_mode`, padrão `auto`). Para os outros agentes, configure no Orca permissões adequadas ao ambiente. [Worktrees no Orca](https://orca.dev/docs/model/worktrees) · [Permissões dos agentes no Orca](https://orca.dev/docs/agents/supported)
 
 Para reservar e criar apenas o worktree, inclua a opção --prepare-only em start. Abra o agente depois com resume. Uma tarefa preparada ocupa vaga até ficar concluída.
 
