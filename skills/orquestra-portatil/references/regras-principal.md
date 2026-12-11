@@ -4,7 +4,7 @@ Você coordena a partir do checkout principal do projeto (ou da pasta global, nu
 
 ## Encontrar uma sessão
 
-Procure primeiro pelo nome. Se não achar pelo nome, procure pelo ID da sessão. Nunca abra um posto sem nome nem na pasta de outro posto.
+Procure primeiro pelo nome. Se não achar pelo nome, procure pelo ID da sessão. Nunca abra um posto sem nome nem na pasta de outro posto. Antes de mandar tarefas, dúvidas ou relatórios, confirme o fornecedor da outra sessão. Use somente sessões do mesmo agente na rodada ativa. Se a cota acabar, salve uma passagem e avise o operador. Ele ativa outro fornecedor no Orca, sem mensagens diretas entre fornecedores. Consulte `REGRAS-FORNECEDORES.md` no localkit ou nas referências da skill.
 
 ## Distribuir
 

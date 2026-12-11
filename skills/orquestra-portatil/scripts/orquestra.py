@@ -18,6 +18,8 @@ import tempfile
 VERSION = "0.5.0"
 MEMORY_DIRS = ("localkit", "local")
 MEMORY_FILE = "MEMORIA.md"
+PROVIDER_POLICY_FILE = "REGRAS-FORNECEDORES.md"
+MANAGED_POLICY = "<!-- Gerado pelo Orquestra Portátil. Fonte: references/regras-fornecedor.md. -->\n"
 CONFIG = ".orquestra.json"
 AGENTS = ("claude", "codex", "antigravity", "gemini")
 DEFAULT_POSTS = "dev2,dev3,auditor"
@@ -209,6 +211,9 @@ def memory_path(owner, config):
 def prepare_memory(owner, config, apply, *, emit=True):
     folder = memory_path(owner, config)
     ignore = contained(folder, ".gitignore")
+    policy = contained(folder, PROVIDER_POLICY_FILE)
+    if policy != folder / PROVIDER_POLICY_FILE:
+        raise KitError(f"Use um arquivo próprio para registrar a regra de fornecedor: {policy}")
     notes = {
         contained(folder, MEMORY_FILE): MEMORY_TEMPLATE,
         contained(folder, "MODELO-PASSAGEM.md"): HANDOFF_TEMPLATE,
@@ -233,7 +238,7 @@ def prepare_memory(owner, config, apply, *, emit=True):
     except FileExistsError:
         pass
     if in_repo:
-        for path in (ignore, *notes):
+        for path in (ignore, policy, *notes):
             relative = path.relative_to(owner).as_posix()
             probe = execute(["git", "check-ignore", "-q", "--no-index", "--", relative], cwd=owner)
             if probe.returncode != 0:
@@ -245,6 +250,16 @@ def prepare_memory(owner, config, apply, *, emit=True):
         except FileExistsError:
             if not path.is_file():
                 raise KitError(f"O caminho reservado para documento não é um arquivo: {path}")
+    policy_text = MANAGED_POLICY + (RULES_DIR / "regras-fornecedor.md").read_text(encoding="utf-8")
+    if not policy.exists():
+        with policy.open("x", encoding="utf-8", newline="\n") as output:
+            output.write(policy_text)
+    else:
+        old_policy = policy.read_text(encoding="utf-8")
+        if not old_policy.startswith(MANAGED_POLICY):
+            raise KitError(f"{policy} já existe e não é gerado pelo kit. Preserve-o e libere o nome reservado.")
+        if old_policy != policy_text:
+            policy.write_text(policy_text, encoding="utf-8", newline="\n")
 
 
 def initialize_memory(root, args):
@@ -303,17 +318,53 @@ def installed(*selector):
     return {item["id"] for item in orca("agent", "installed", *selector).get("agents", [])}
 
 
-def select_agent(config, requested, previous=None, selector=()):
-    available = installed(*selector)
-    ordered = config["providers"]
-    if requested:
-        ordered = [requested] if requested in ordered else []
-    else:
-        ordered = [agent for agent in ordered if agent != previous]
-    for agent in ordered:
-        if agent in available:
-            return agent
-    raise KitError("Nenhum agente configurado para esta ação foi detectado no host. Confira também seu login.")
+def principal_state(root):
+    path = state_dir(root) / "principal.json"
+    return json.loads(path.read_text(encoding="utf-8")) if path.is_file() else {}
+
+
+def registered_session(root):
+    handle = os.environ.get("ORCA_TERMINAL_HANDLE", "")
+    if not handle.startswith("term_") or not IDENTIFIER.fullmatch(handle):
+        return {}
+    path = state_dir(root) / "sessoes" / f"{handle}.json"
+    return json.loads(path.read_text(encoding="utf-8")) if path.is_file() else {}
+
+
+def remember_session(root, result, agent):
+    launch = result.get("launch", result)
+    handle = result.get("terminal", {}).get("handle") or launch.get("outcome", {}).get("handle")
+    if isinstance(handle, str) and handle.startswith("term_") and IDENTIFIER.fullmatch(handle):
+        write_json(state_dir(root) / "sessoes" / f"{handle}.json", {"agent": agent})
+
+
+def active_agent(root, config, requested):
+    current = principal_state(root).get("agent")
+    if not current and len(config["providers"]) == 1:
+        current = config["providers"][0]
+    if not current:
+        raise KitError("Abra a Principal no Orca para registrar o fornecedor ativo antes de enviar tarefas.")
+    if current not in config["providers"]:
+        raise KitError("O fornecedor ativo saiu da configuração. O operador precisa ativar outra Principal.")
+    caller = registered_session(root).get("agent")
+    if (requested and requested != current) or (caller and caller != current):
+        raise KitError(f"Esta rodada usa {current}. Envie tarefas apenas entre sessões desse agente. "
+                       "Apenas o operador pode trocar o fornecedor da Principal.")
+    return current
+
+
+def check_installed(agent, selector):
+    if agent not in installed(*selector):
+        raise KitError(f"O agente {agent} não foi detectado no host. Confira o CLI e o login. "
+                       "O kit não troca de fornecedor automaticamente.")
+
+
+def provider_prompt(agent):
+    return (f"\nFornecedor ativo desta sessão: {agent}. Envie tarefas, mensagens, dúvidas e relatórios "
+            f"somente a sessões verificadas de {agent} neste projeto. Se a cota acabar ou o destino "
+            "for incerto, registre uma passagem e chame o operador. A troca é manual. "
+            "Agentes não acionam principal --operator-switch. Consulte REGRAS-FORNECEDORES.md no localkit "
+            "ou nas referências da skill.")
 
 
 def model_flags(config, agent, role):
@@ -502,7 +553,9 @@ def start_at_post(root, config, args, content):
     key = args.task.casefold()
     scope = config["targets"][args.target] if config["layout"] == "monorepo" else "."
     if not args.apply:
-        display({"task": args.task, "posto": post, "pasta": str(path), "branch": branch, "executado": False})
+        provider = None if args.prepare_only else active_agent(root, config, args.agent)
+        display({"task": args.task, "posto": post, "pasta": str(path), "branch": branch,
+                 "fornecedor": provider, "executado": False})
         return
     verify_post(path, repo)
     state = state_dir(root) / "tasks.json"
@@ -525,7 +578,8 @@ def start_at_post(root, config, args, content):
         agent = None
         model = []
         if not args.prepare_only:
-            agent = select_agent(config, args.agent, selector=("--worktree", selector))
+            agent = active_agent(root, config, args.agent)
+            check_installed(agent, ("--worktree", selector))
             model = model_flags(config, agent, args.role)
         base = task_base(repo, config)
         switched = execute(["git", "switch", "-c", branch, base], cwd=path)
@@ -645,15 +699,21 @@ def open_session(root, config, selector, agent, flags, role, name, task, prompt)
     nem prompt de sistema: sem eles a sessão nasce sem nome, no modo padrão
     (as mensagens entre sessões ficam retidas) e com as regras só na primeira
     mensagem. O Antigravity não tem CLI de terminal e segue por `agent launch`."""
+    prompt += provider_prompt(agent)
     if agent not in TERMINAL_AGENTS:
-        return orca("agent", "launch", *selector, "--agent", agent, *flags, "--prompt", prompt + role_rules(role))
+        result = orca("agent", "launch", *selector, "--agent", agent, *flags,
+                      "--prompt", prompt + role_rules(role))
+        remember_session(root, result, agent)
+        return result
     folder = state_dir(root) / "sessoes"
     folder.mkdir(parents=True, exist_ok=True)
     slug = re.sub(r"[^A-Za-z0-9_]+", "-", name if task in name else f"{name}-{task}").strip("-")
     prompt_file = folder / f"{slug}.md"
     prompt_file.write_text(prompt if agent == "claude" else prompt + role_rules(role), encoding="utf-8", newline="\n")
     command = agent_command(config, agent, name, role, flags, prompt_file)
-    return orca("terminal", "create", *selector, "--title", name, "--command", command)
+    result = orca("terminal", "create", *selector, "--title", name, "--command", command)
+    remember_session(root, result, agent)
+    return result
 
 
 # A barra de status padrão da orquestra: modelo e esforço, pasta, branch,
@@ -794,13 +854,11 @@ def create_task(root, config, args):
         return
     if args.post or args.branch:
         raise KitError("--post e --branch são opções para projetos com postos fixos.")
-    agent = args.agent or config["providers"][0]
     if args.prepare_only and args.agent:
         raise KitError("Escolha --agent ao iniciar a sessão, depois da preparação.")
-    if agent not in config["providers"]:
-        raise KitError(f"Agente não autorizado na configuração: {agent}")
+    agent = None if args.prepare_only else active_agent(root, config, args.agent)
     preview = {"task": args.task, "papel": args.role, "repo": str(path), "escopo": scope,
-               "agente_preferido": None if args.prepare_only else agent, "preparar_sem_agente": args.prepare_only,
+               "agente_preferido": agent, "preparar_sem_agente": args.prepare_only,
                "limite_devs": config["max_workers"], "executado": False}
     if not args.apply:
         display(preview)
@@ -821,7 +879,9 @@ def create_task(root, config, args):
         if config["layout"] == "colecao":
             repo_registration(root, "folder", registered)
             parent = ["--parent-worktree", f"path:{root}"]
-        agent = None if args.prepare_only else select_agent(config, args.agent, selector=available_at(path))
+        if agent:
+            agent = active_agent(root, config, args.agent)
+            check_installed(agent, available_at(path))
         marker = "orquestra-portatil:" + state_dir(root).name + ":" + key
         flags = ["--base-branch", config["base_ref"]] if config["base_ref"] else []
         setup = "run" if config["setup_hooks"] else "skip"
@@ -829,7 +889,7 @@ def create_task(root, config, args):
         name = f"{args.task} - {root.name}"
         prompt = launch_prompt(args.task, args.role, scope, content, memory, name)
         launch = ["--agent", agent, *model_flags(config, agent, args.role),
-                  "--prompt", prompt + role_rules(args.role)] if agent and agent not in TERMINAL_AGENTS else []
+                  "--prompt", prompt + provider_prompt(agent) + role_rules(args.role)] if agent and agent not in TERMINAL_AGENTS else []
         record = {"role": args.role, "agent": agent, "target": args.target, "state": "reserved",
                   "selector": None, "repo_id": repo, "marker": marker, "scope": scope}
         history[key] = record
@@ -845,6 +905,8 @@ def create_task(root, config, args):
         if agent in TERMINAL_AGENTS:
             opened = open_session(root, config, ("--worktree", record["selector"]), agent,
                                   model_flags(config, agent, args.role), args.role, name, args.task, prompt)
+        elif agent:
+            remember_session(root, result, agent)
         display({**preview, "executado": True, **record, "launch": opened})
 
 
@@ -857,7 +919,7 @@ def resume_task(root, config, args):
         if not record or record["state"] not in {"active", "resuming"} or not record["selector"]:
             raise KitError("A tarefa ainda não tem worktree ativo conhecido. Consulte status ou use recuperar.")
         display({"task": args.task, "worktree": record["selector"], "anterior": record["agent"],
-                 "preferencia": args.agent or "próximo disponível da configuração", "executado": False})
+                 "destino": active_agent(root, config, args.agent), "executado": False})
         return
     with mutation(state) as history:
         record = history.get(key)
@@ -866,7 +928,8 @@ def resume_task(root, config, args):
         if record["agent"] and not args.previous_stopped:
             raise KitError("Encerre a edição na sessão anterior e confirme com --previous-stopped.")
         selector = record["selector"]
-        agent = select_agent(config, args.agent, record["agent"], ("--worktree", selector))
+        agent = active_agent(root, config, args.agent)
+        check_installed(agent, ("--worktree", selector))
         model = model_flags(config, agent, record["role"])
         owner = repo_path(root, config, record["target"])
         if record.get("post"):
@@ -974,29 +1037,56 @@ def doctor(root, args):
     display(result)
 
 
+def principal_choice(config, args, current):
+    agent = args.agent or current or config["providers"][0]
+    if agent not in config["providers"]:
+        raise KitError(f"Agente não autorizado na configuração: {agent}")
+    changing = current is not None and agent != current
+    if changing and args.apply and (not args.operator_switch or not args.previous_stopped):
+        raise KitError("A troca é manual. O operador precisa parar a rodada anterior e confirmar "
+                       "--operator-switch --previous-stopped.")
+    if args.operator_switch and not changing:
+        raise KitError("--operator-switch exige um agente diferente do fornecedor ativo.")
+    return agent, changing
+
+
 def principal(root, config, args):
     kind = "folder" if config["layout"] == "colecao" else "git"
     if not args.apply:
-        display({"abrir_principal_em": str(root), "tipo": kind, "executado": False})
+        current = principal_state(root).get("agent")
+        agent, changing = principal_choice(config, args, current)
+        display({"abrir_principal_em": str(root), "tipo": kind, "anterior": current,
+                 "agente": agent, "troca_manual": changing, "executado": False})
         return
-    repo_registration(root, kind, orca("repo", "list").get("repos", []))
-    selector = available_at(root)
-    sessions = orca("agent", "list", *selector).get("agents", [])
-    if any(session.get("state") in {"working", "blocked", "waiting"} for session in sessions):
-        raise KitError("Já existe uma sessão ativa nesta pasta. Reuse a principal aberta.")
-    agent = select_agent(config, args.agent, selector=selector)
-    flags = model_flags(config, agent, "principal")
-    name = session_name("principal", root)
-    prompt = (f"Seu nome nesta orquestra é `{name}`. "
-              "Você é a sessão principal. Coordene o projeto neste diretório, preservando as regras "
-              "e o SDD se houver. Use as especificações e tickets que já existem. "
-              "Consulte .orquestra.json e a skill orquestra-portatil quando disponível. "
-              "Aguarde a tarefa ou o pedido de configuração." + memory_instruction(root, root, config))
-    if args.brief:
-        prompt += "\n\n" + read_brief(args.brief)
-    result = open_session(root, config, selector, agent, flags, "principal", name, "principal", prompt)
-    display({"abrir_principal_em": str(root), "agente": agent, "launch": result.get("launch", result)})
-
+    state = state_dir(root) / "tasks.json"
+    with mutation(state):
+        current = principal_state(root).get("agent")
+        agent, changing = principal_choice(config, args, current)
+        if changing and registered_session(root):
+            raise KitError("A troca deve ser feita pelo operador, fora de uma sessão de agente da orquestra.")
+        repo_registration(root, kind, orca("repo", "list").get("repos", []))
+        selector = available_at(root)
+        sessions = orca("agent", "list", *selector).get("agents", [])
+        name = session_name("principal", root)
+        terminals = orca("terminal", "list", *selector).get("terminals", [])
+        if any(session.get("state") in {"working", "blocked", "waiting"} for session in sessions) or any(
+            terminal.get("title") == name for terminal in terminals
+        ):
+            raise KitError("Já existe uma sessão Principal nesta pasta. Reutilize-a ou encerre a antiga no Orca.")
+        check_installed(agent, selector)
+        flags = model_flags(config, agent, "principal")
+        prepare_memory(root, config, True, emit=False)
+        prompt = (f"Seu nome nesta orquestra é `{name}`. "
+                  "Você é a sessão principal. Coordene o projeto neste diretório, preservando as regras "
+                  "e o SDD se houver. Use as especificações e tickets que já existem. "
+                  "Consulte .orquestra.json e a skill orquestra-portatil quando disponível. "
+                  "Aguarde a tarefa ou o pedido de configuração." + memory_instruction(root, root, config))
+        if args.brief:
+            prompt += "\n\n" + read_brief(args.brief)
+        result = open_session(root, config, selector, agent, flags, "principal", name, "principal", prompt)
+        write_json(state_dir(root) / "principal.json", {"agent": agent})
+    display({"abrir_principal_em": str(root), "agente": agent,
+             "troca_manual": changing, "launch": result.get("launch", result)})
 
 def parser():
     cli = argparse.ArgumentParser(description=__doc__)
@@ -1029,6 +1119,8 @@ def parser():
     check.add_argument("--offline", action="store_true", help="consulta apenas Git e a configuração, sem Orca")
     main = modes.add_parser("principal", help="abre a principal no projeto global")
     main.add_argument("--agent", choices=AGENTS)
+    main.add_argument("--operator-switch", action="store_true", help="confirma uma troca decidida pelo operador")
+    main.add_argument("--previous-stopped", action="store_true", help="confirma pausa das sessões anteriores")
     main.add_argument("--brief", type=Path, help="contexto adicional da principal")
     start = modes.add_parser("start", help="cria worktree e inicia dev ou auditor")
     start.add_argument("task")
@@ -1037,7 +1129,7 @@ def parser():
     start.add_argument("--branch", help="override da branch para o posto fixo")
     start.add_argument("--role", choices=("dev", "auditor"), default="dev")
     start.add_argument("--prepare-only", action="store_true", help="cria o worktree e deixa a sessão para depois")
-    resume = modes.add_parser("resume", help="troca o agente no mesmo worktree")
+    resume = modes.add_parser("resume", help="retoma a tarefa com o agente ativo no mesmo worktree")
     resume.add_argument("task")
     resume.add_argument("--previous-stopped", action="store_true")
     for command in (start, resume):
@@ -1080,7 +1172,8 @@ def run(args):
     else:
         state = state_dir(root) / "tasks.json"
         if args.mode == "status":
-            display({"arquivo": str(state), "tarefas": tasks(state)})
+            display({"arquivo": str(state), "fornecedor_ativo": principal_state(root).get("agent"),
+                     "tarefas": tasks(state)})
             return
         with mutation(state) as history:
             record = history.get(identifier(args.task).casefold())

@@ -16,7 +16,7 @@ Projetos/
 - A pasta do posto é reaproveitada. Cada tarefa recebe uma branch nova nela.
 - Cada sessão abre com o nome `<posto> - <projeto>`, no mesmo modo de permissão das outras, e com as regras do seu papel: [principal](skills/orquestra-portatil/references/regras-principal.md), [dev](skills/orquestra-portatil/references/regras-dev.md) e [auditor](skills/orquestra-portatil/references/regras-auditor.md).
 - A principal distribui, só com o OK da pessoa, e é a única que roda a verificação completa, faz push e abre PR, uma de cada vez.
-- A troca de fornecedor reaproveita a pasta e a branch, e abre outra conversa com uma passagem curta.
+- Cada rodada usa um só fornecedor. Quando a conta chega à cota, o operador abre a nova Principal no Orca e retoma as tarefas com uma passagem salva. Claude conversa só com Claude, Codex com Codex e a ferramenta Google escolhida com sessões dela. [Regra do fornecedor ativo](skills/orquestra-portatil/references/regras-fornecedor.md)
 - O kit aceita a documentação que já existe. A pasta `localkit/`, fora do Git, guarda notas curtas e passagens.
 
 Todas as sessões mostram a mesma barra de status (modelo, pasta, branch, contexto, custo e limites de 5 h e da semana) no Claude, no Codex e no Gemini: `barra --apply`, uma vez por máquina.
@@ -30,8 +30,9 @@ Clone o kit ao lado do projeto. Abra um terminal Orca **na pasta do projeto e no
 ```text
 git clone https://github.com/matheussousa1/orquestra-portatil.git
 cd meu-projeto
-py -3 ../orquestra-portatil/skills/orquestra-portatil/scripts/orquestra.py init --layout repo --providers claude --base-ref main --apply
+py -3 ../orquestra-portatil/skills/orquestra-portatil/scripts/orquestra.py init --layout repo --providers claude,codex,gemini --base-ref main --apply
 py -3 ../orquestra-portatil/skills/orquestra-portatil/scripts/orquestra.py postos --apply
+py -3 ../orquestra-portatil/skills/orquestra-portatil/scripts/orquestra.py principal --agent claude --apply
 ```
 
 No macOS e no WSL, use `python3` no lugar de `py -3`. Cada comando sem `--apply` mostra antes uma prévia do que vai fazer.
@@ -44,6 +45,6 @@ Git, Python 3.10+ e Orca com `repo add --kind`, `worktree set`, `terminal create
 
 ## Como o kit guarda a continuidade
 
-O registro dos postos e das tarefas fica no host que as executa. O contexto e o histórico das conversas ficam nos fornecedores. O `localkit/` guarda as notas de trabalho no diretório do projeto. O manual explica como levar as notas a outra máquina pelos canais autorizados.
+O registro dos postos e das tarefas fica no host que as executa. O contexto e o histórico das conversas ficam nos fornecedores. O `localkit/` guarda notas, passagens e uma cópia da regra de fornecedores no diretório do projeto. O manual explica como levar as notas a outra máquina pelos canais autorizados.
 
 Use a tag `v0.5.0` para reproduzir esta versão. O kit é distribuído sob a [licença MIT](LICENSE).

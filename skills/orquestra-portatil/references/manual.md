@@ -75,6 +75,7 @@ O padrão para uma coleção é manter em `SaaS/localkit/` as decisões operacio
 | Onde registrar | O que guardar |
 | --- | --- |
 | `localkit/MEMORIA.md` | Índice curto de regras recorrentes, comandos de teste, decisões confirmadas e ponteiros para a documentação oficial. |
+| `localkit/REGRAS-FORNECEDORES.md` | Regra gerada pelo kit. Confira ao abrir ou retomar a sessão, especialmente depois de limpar o contexto. |
 | `localkit/MODELO-PASSAGEM.md` | Modelo que você pode copiar para uma passagem por tarefa, com branch, SHA, mudanças, testes e próxima ação. |
 | Documentos aprovados do projeto | Requisitos, critérios de aceite, decisões oficiais e regras que a equipe precisa receber com o Git. |
 | Histórico do fornecedor | Conversas e detalhes de trabalho que não precisam acompanhar cada retomada. |
@@ -151,7 +152,7 @@ Atribua a tarefa com `start tarefa-123 --target backend --post dev2 --brief brie
 
 ### Barra de status padrão
 
-A orquestra troca de fornecedor quando acaba a janela de uso: com o Claude esgotado, o trabalho segue no Codex, e depois no Gemini. Por isso todas as sessões mostram, embaixo do campo de digitação, a mesma barra: modelo e esforço, pasta, branch, contexto, custo e limite da janela de 5 h e da semana.
+O operador usa a barra de status para decidir se precisa trocar de fornecedor quando a conta chega ao limite. A rodada pode começar no Claude, continuar no Codex e depois no Gemini, conforme a configuração e a cota. A barra mostra os indicadores que cada ferramenta disponibiliza, inclusive os limites de 5 h ou da semana quando disponíveis.
 
 ```console
 python3 ../orquestra-portatil/skills/orquestra-portatil/scripts/orquestra.py barra
@@ -172,18 +173,18 @@ python3 ../orquestra-portatil/skills/orquestra-portatil/scripts/orquestra.py bar
 
 ## 6. Abra a principal e execute uma tarefa
 
-Use `principal` para abrir a coordenadora na raiz global. Se ela já estiver aberta, use aquela sessão. No chat da principal, você também pode escrever:
+Use `principal --apply` para o Orca abrir a coordenadora na raiz global ou no checkout principal. Em projetos com vários agentes configurados, esse comando identifica o fornecedor ativo para o envio de tarefas. Se a Principal já estiver aberta, reutilize a sessão. No chat da Principal, você também pode escrever:
 
 > Use a skill orquestra-portatil. Configure este projeto respeitando a estrutura Git e o ambiente local. Use os tickets e especificações que já temos. Mostre a prévia com os alvos, a ordem dos agentes e o limite de devs.
 
 Crie um briefing curto, com escopo, resultado esperado e caminhos relativos para os documentos da tarefa. Envie apenas material permitido pelo projeto de trabalho. O arquivo é lido pelo kit, e seu conteúdo é passado ao agente escolhido.
 
 ```console
-python3 ../orquestra-portatil/skills/orquestra-portatil/scripts/orquestra.py principal
-python3 ../orquestra-portatil/skills/orquestra-portatil/scripts/orquestra.py start tarefa-123 --target api --brief briefing-tarefa-123.md
+python3 ../orquestra-portatil/skills/orquestra-portatil/scripts/orquestra.py principal --agent claude --apply
+python3 ../orquestra-portatil/skills/orquestra-portatil/scripts/orquestra.py start tarefa-123 --target backend --post dev2 --brief briefing-tarefa-123.md
 ```
 
-Depois da prévia, repita com `--apply`. Se quiser selecionar um agente permitido, informe `--agent codex`. Para uma revisão isolada, use outra chave de trabalho e `--role auditor` com a referência Git desejada no projeto. Para trabalhar com dez devs, configure `--max-workers 10` e encaminhe tarefas independentes. O limite considera reservas do kit nesse projeto e host. Sessões abertas diretamente no Orca ficam fora dessa contagem. A principal acompanha a fila, abre trabalhos que caibam no limite e adia os que disputam o mesmo código ou ambiente.
+Depois da prévia, repita com `--apply`. O executor usa o mesmo agente da Principal ativa. Se passar `--agent`, ele precisa coincidir com o fornecedor da rodada. Para uma revisão isolada, use outra chave de trabalho e `--role auditor` com a referência Git desejada no projeto. Para trabalhar com dez devs, configure `--max-workers 10` e encaminhe tarefas independentes. O limite considera reservas do kit nesse projeto e host. Sessões abertas diretamente no Orca ficam fora dessa contagem. A principal acompanha a fila, abre trabalhos que caibam no limite e adia os que disputam o mesmo código ou ambiente.
 
 Worktrees isolam checkouts Git. Quando a tarefa levanta o sistema ou grava dados, use portas, bancos, volumes ou containers separados por checkout conforme as regras locais. Para o Claude Code, o modo de permissão vem da configuração (`permission_mode`, padrão `auto`). Para os outros agentes, configure no Orca permissões adequadas ao ambiente. [Worktrees no Orca](https://orca.dev/docs/model/worktrees) · [Permissões dos agentes no Orca](https://orca.dev/docs/agents/supported)
 
@@ -191,17 +192,21 @@ Para reservar e criar apenas o worktree, inclua a opção --prepare-only em star
 
 ## 7. Troque de fornecedor ou recupere uma tentativa
 
-1. Pause ou encerre a edição do agente anterior no Orca. Preserve as mudanças que ele deixou no worktree.
-2. Copie o modelo local para um arquivo curto de passagem da tarefa e registre tarefa, branch/SHA, arquivos alterados, testes, bloqueios e próxima ação. Mantenha arquivos de passagem com conteúdo interno no ambiente autorizado.
-3. Confira o novo agente na prévia. A ordem de troca é a lista configurada, pulando o agente anterior e CLIs indisponíveis. Para escolher explicitamente, use `--agent`. A instalação do CLI por si só não comprova login ou cota disponível.
-4. Abra uma conversa nova no **mesmo worktree**, usando a passagem. O histórico original fica no provedor anterior.
+A orquestra usa vários agentes em paralelo e uma conta de cada vez por rodada. O motivo para manter outros fornecedores configurados é continuar o trabalho enquanto a cota da conta em uso se recupera. Durante a rodada, Principal, devs e auditor enviam tarefas, dúvidas e relatórios somente a sessões do mesmo agente. Essa regra vale também ao usar mensagens nativas do Orca ou da ferramenta. [Regra do fornecedor ativo](regras-fornecedor.md)
+
+1. Ao atingir a cota, o agente registra uma passagem no `localkit/` e avisa o operador. A passagem inclui tarefa, posto, branch, SHA, alterações sem commit, testes e próxima ação.
+2. O operador pausa os executores, encerra a Principal da rodada anterior e abre a nova Principal pelo Orca. Por exemplo, para passar do Claude ao Codex, execute o comando abaixo em um terminal comum.
+3. Na nova rodada, releia a passagem e o arquivo `REGRAS-FORNECEDORES.md`. Retome no mesmo worktree com `resume`. A sessão nova reutiliza a pasta, a branch e os arquivos pendentes. O histórico de cada conversa segue disponível no fornecedor de origem.
+4. Se quiser voltar ao Claude quando a cota se renovar, o operador usa o mesmo comando com `--agent claude`. O kit informa quando o agente escolhido estiver indisponível e espera a decisão do operador.
 
 ```console
 python3 ../orquestra-portatil/skills/orquestra-portatil/scripts/orquestra.py status
-python3 ../orquestra-portatil/skills/orquestra-portatil/scripts/orquestra.py resume tarefa-123 --brief localkit/passagem-tarefa-123.md --agent codex
-python3 ../orquestra-portatil/skills/orquestra-portatil/scripts/orquestra.py resume tarefa-123 --brief localkit/passagem-tarefa-123.md --agent codex --previous-stopped --apply
+python3 ../orquestra-portatil/skills/orquestra-portatil/scripts/orquestra.py principal --agent codex --operator-switch --previous-stopped --apply
+python3 ../orquestra-portatil/skills/orquestra-portatil/scripts/orquestra.py resume tarefa-123 --brief localkit/passagem-tarefa-123.md --previous-stopped --apply
 python3 ../orquestra-portatil/skills/orquestra-portatil/scripts/orquestra.py complete tarefa-123
 ```
+
+Se o projeto já existia antes desta regra, rode `localkit --apply` com o kit novo para gravar a política dentro do projeto. Reabra a Principal pelo comando `principal --agent <agente> --apply` quando as sessões antigas tiverem sido pausadas. Os comandos de lançamento usam o registro da Principal neste host. Para sessões abertas por fora do kit, confirme o agente de destino antes de usar os comandos nativos de mensagem.
 
 `complete` registra o término e libera uma vaga. Confira o estado da tarefa e feche a sessão pelo Orca quando apropriado. A pasta, a branch e os arquivos permanecem disponíveis.
 

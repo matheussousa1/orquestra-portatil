@@ -40,8 +40,8 @@ class KitTest(unittest.TestCase):
         with contextlib.redirect_stdout(io.StringIO()):
             kit.run(kit.parser().parse_args(["--root", str(self.project), *args]))
 
-    def init(self, layout, *targets, limit=10, apply=True, posts="none"):
-        arguments = ["init", "--layout", layout, "--providers", "claude,codex,antigravity",
+    def init(self, layout, *targets, limit=10, apply=True, posts="none", providers="claude"):
+        arguments = ["init", "--layout", layout, "--providers", providers,
                      "--max-workers", str(limit), "--posts", posts]
         for target in targets:
             arguments.extend(["--target", target])
@@ -63,7 +63,11 @@ class KitTest(unittest.TestCase):
         if args[:2] == ("agent", "launch"):
             return {"outcome": {"kind": "terminal"}}
         if args[:2] == ("terminal", "create"):
-            return {"terminal": {"handle": "term_teste"}}
+            return {"terminal": {"handle": f"term_teste_{len(self.agent_calls)}"}}
+        if args[:2] == ("terminal", "list"):
+            return {"terminals": []}
+        if args[:2] == ("agent", "list"):
+            return {"agents": []}
         raise AssertionError(args)
 
     def session_prompt(self):
@@ -119,20 +123,57 @@ class KitTest(unittest.TestCase):
         self.assertEqual("finished", history["tarefa-0"]["state"])
         self.assertEqual("id:repo::/checkout/tarefa-0", history["tarefa-0"]["selector"])
 
-    def test_troca_mantem_worktree_e_exige_editor_anterior_parado(self):
+    def test_troca_manual_mantem_worktree_e_recusa_sessao_do_fornecedor_anterior(self):
         self.git_init(self.project)
-        self.init("repo")
+        self.init("repo", providers="claude,codex")
         with patch.object(kit, "orca", side_effect=self.fake_orca):
+            self.cli("principal", "--agent", "claude", "--apply")
             brief = self.start(1)
+            old = kit.state_dir(self.project) / "sessoes"
+            old_handle = next(path.stem for path in old.glob("term_*.json"))
             with self.assertRaisesRegex(kit.KitError, "Encerre a edição"):
                 self.cli("resume", "tarefa-1", "--brief", str(brief), "--apply")
+            with self.assertRaisesRegex(kit.KitError, "troca é manual"):
+                self.cli("principal", "--agent", "codex", "--apply")
+            with patch.object(kit.os, "environ", {**kit.os.environ, "ORCA_TERMINAL_HANDLE": old_handle}):
+                with self.assertRaisesRegex(kit.KitError, "fora de uma sessão de agente"):
+                    self.cli("principal", "--agent", "codex", "--operator-switch", "--previous-stopped", "--apply")
+            self.cli("principal", "--agent", "codex", "--operator-switch", "--previous-stopped", "--apply")
+            with patch.object(kit.os, "environ", {**kit.os.environ, "ORCA_TERMINAL_HANDLE": old_handle}):
+                with self.assertRaisesRegex(kit.KitError, "Esta rodada usa codex"):
+                    self.cli("resume", "tarefa-1", "--brief", str(brief), "--previous-stopped", "--apply")
             self.cli("resume", "tarefa-1", "--brief", str(brief), "--previous-stopped", "--apply")
-        launches = [call for call in self.agent_calls if call[:2] == ("agent", "launch")]
-        self.assertEqual([], launches)
         terminals = [call for call in self.agent_calls if call[:2] == ("terminal", "create")]
-        self.assertEqual(2, len(terminals))
+        self.assertEqual(4, len(terminals))
         self.assertIn("id:repo::/checkout/tarefa-1", terminals[1])
-        self.assertTrue(terminals[1][terminals[1].index("--command") + 1].startswith("codex "))
+        self.assertIn("id:repo::/checkout/tarefa-1", terminals[3])
+        self.assertTrue(terminals[3][terminals[3].index("--command") + 1].startswith("codex "))
+        self.assertEqual("codex", kit.principal_state(self.project)["agent"])
+
+    def test_kit_requer_principal_e_recusa_outro_fornecedor_na_atribuicao(self):
+        self.git_init(self.project)
+        self.init("repo", providers="claude,codex")
+        with patch.object(kit, "orca", side_effect=self.fake_orca):
+            with self.assertRaisesRegex(kit.KitError, "Abra a Principal"):
+                self.start(1)
+            self.cli("principal", "--agent", "claude", "--apply")
+            with self.assertRaisesRegex(kit.KitError, "Esta rodada usa claude"):
+                self.start(1, "repo", "--agent", "codex")
+            self.assertFalse(any(call[:2] == ("worktree", "create") for call in self.agent_calls))
+        principal = next(call for call in self.agent_calls if call[:2] == ("terminal", "create"))
+        self.assertIn(f"path:{self.project}", principal)
+        self.assertIn(f"principal - {self.project.name}", principal)
+        self.assertIn("Fornecedor ativo desta sessão: claude", self.session_prompt())
+
+    def test_fornecedor_indisponivel_nao_pula_para_outro(self):
+        self.git_init(self.project)
+        self.init("repo", providers="claude,codex")
+        with patch.object(kit, "orca", side_effect=self.fake_orca):
+            self.cli("principal", "--agent", "claude", "--apply")
+            with patch.object(kit, "installed", return_value={"codex"}):
+                with self.assertRaisesRegex(kit.KitError, "não troca de fornecedor automaticamente"):
+                    self.start(1)
+        self.assertEqual("claude", kit.principal_state(self.project)["agent"])
 
     def test_instalacao_repetida_preserva_outra_versao(self):
         self.cli("install-skill", "--providers", "claude,codex,antigravity", "--apply")
@@ -169,6 +210,10 @@ class KitTest(unittest.TestCase):
         note = self.project / "localkit" / "MEMORIA.md"
         self.assertTrue(note.is_file())
         self.assertTrue((note.parent / "MODELO-PASSAGEM.md").is_file())
+        policy = note.parent / kit.PROVIDER_POLICY_FILE
+        self.assertIn("Troca manual pelo operador", policy.read_text(encoding="utf-8"))
+        subprocess.run(["git", "check-ignore", "-q", "--", policy.relative_to(self.project).as_posix()],
+                       cwd=self.project, capture_output=True, check=True)
         note.write_text("memória da equipe", encoding="utf-8")
         self.cli("localkit", "--apply")
         self.assertEqual("memória da equipe", note.read_text(encoding="utf-8"))

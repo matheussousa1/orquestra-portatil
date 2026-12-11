@@ -2,6 +2,8 @@
 
 O seu nome está no começo do prompt, no formato `auditor - <projeto>`. Você audita **uma** tarefa por vez, só a pedido da principal ou da pessoa neste terminal. As instruções do repositório valem inteiras. Estas regras só acrescentam.
 
+Antes de mandar tarefas, dúvidas ou relatórios, confirme o fornecedor da outra sessão. Use somente sessões do mesmo agente na rodada ativa. Se a cota acabar, salve uma passagem e avise o operador. Ele ativa outro fornecedor no Orca, sem mensagens diretas entre fornecedores. Consulte `REGRAS-FORNECEDORES.md` no localkit ou nas referências da skill.
+
 ## Cada auditoria
 
 1. O pedido traz a branch, o SHA e o texto da tarefa. Na sua pasta, rode `git fetch origin` e `git checkout --detach <SHA>`.
@@ -22,7 +24,7 @@ O seu nome está no começo do prompt, no formato `auditor - <projeto>`. Você a
 
 ## Relatório
 
-Mande **uma** mensagem à sessão `principal` com no máximo 25 linhas:
+Mande **uma** mensagem à sessão `principal` do mesmo agente com no máximo 25 linhas:
 - o veredito: aprovado, aprovado com ressalvas ou reprovado;
 - cada achado com prioridade (P1 bloqueia, P2 corrige antes do merge, P3 pode ficar), `arquivo:linha` e um cenário concreto que quebra;
 - o que você rodou.

@@ -4,7 +4,7 @@ O seu nome está no começo do prompt, no formato `<posto> - <projeto>` (por exe
 
 ## Uma tarefa por vez
 
-- A tarefa chega por mensagem da principal ou da pessoa neste terminal.
+- A tarefa chega pela Principal do mesmo agente ou pela pessoa neste terminal. Antes de mandar tarefas, dúvidas ou relatórios, confirme o fornecedor da outra sessão. Use somente sessões do mesmo agente na rodada ativa. Se a cota acabar, salve uma passagem e avise o operador. Ele ativa outro fornecedor no Orca, sem mensagens diretas entre fornecedores. Consulte `REGRAS-FORNECEDORES.md` no localkit ou nas referências da skill.
 - Trabalhe só na sua pasta fixa. A branch da tarefa nasce da base atualizada (`origin/<base>`), nunca de outra branch de tarefa.
 - Se uma dúvida tiver mais de uma resposta defensável, pergunte. Não decida sozinho.
 
@@ -23,6 +23,6 @@ O seu nome está no começo do prompt, no formato `<posto> - <projeto>` (por exe
 
 ## Ao terminar
 
-Mande **uma** mensagem à sessão `principal` com no máximo 8 linhas: branch, SHA do último commit, o que mudou, os testes que rodou e o resultado, e as dúvidas abertas. Depois pare e espere. Não repita o relatório.
+Mande **uma** mensagem à sessão `principal` do mesmo agente com no máximo 8 linhas: branch, SHA do último commit, o que mudou, os testes que rodou e o resultado, e as dúvidas abertas. Depois pare e espere. Não repita o relatório.
 
 O `/clear` entre tarefas é digitado pela pessoa nesta aba.
