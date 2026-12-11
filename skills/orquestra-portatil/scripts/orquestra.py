@@ -15,7 +15,7 @@ import sys
 import tempfile
 
 
-VERSION = "0.5.0"
+VERSION = "0.6.0"
 MEMORY_DIRS = ("localkit", "local")
 MEMORY_FILE = "MEMORIA.md"
 PROVIDER_POLICY_FILE = "REGRAS-FORNECEDORES.md"

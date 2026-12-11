@@ -120,4 +120,4 @@ py -3 ../orquestra-portatil/skills/orquestra-portatil/scripts/orquestra.py princ
 - [Skill para os agentes](skills/orquestra-portatil/SKILL.md).
 - **Onde fica o quê:** os postos e as tarefas ficam registrados no host; as conversas, em cada fornecedor; as notas curtas e as passagens, no `localkit/` do projeto, fora do Git.
 
-Use a tag `v0.5.0` para reproduzir esta versão. O kit é distribuído sob a [licença MIT](LICENSE).
+Use a tag `v0.6.0` para reproduzir esta versão. O kit é distribuído sob a [licença MIT](LICENSE).
